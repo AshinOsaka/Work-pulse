@@ -72,14 +72,28 @@ class LiveSessionRepository(TenantRepository[LiveSession]):
             self._scoped(company_id, {"status": {"$in": list(ACTIVE_STATUSES)}}), limit=1000
         )
 
+    @staticmethod
+    def _for_employees(employee_ids: list[ObjectId] | None) -> dict[str, Any]:
+        """The session-log filter. `recent` and `count_recent` share it, so a page and its total always agree."""
+        return {} if employee_ids is None else {"employee_id": {"$in": employee_ids}}
+
     async def recent(
-        self, company_id: ObjectId, employee_ids: list[ObjectId] | None, limit: int
+        self, company_id: ObjectId, employee_ids: list[ObjectId] | None, *, skip: int, limit: int
     ) -> list[LiveSession]:
-        """Newest first. `employee_ids=None` means every employee in the workspace."""
-        query: dict[str, Any] = {} if employee_ids is None else {"employee_id": {"$in": employee_ids}}
+        """One page, newest first. `employee_ids=None` means every employee in the workspace.
+
+        The `_id` tie-break keeps the order stable across pages when two sessions share a timestamp.
+        """
         return await self._find_many(
-            self._scoped(company_id, query), sort=[("created_at", DESCENDING)], limit=limit
+            self._scoped(company_id, self._for_employees(employee_ids)),
+            sort=[("created_at", DESCENDING), ("_id", DESCENDING)],
+            skip=skip,
+            limit=limit,
         )
+
+    async def count_recent(self, company_id: ObjectId, employee_ids: list[ObjectId] | None) -> int:
+        """How many sessions `recent` pages through."""
+        return await self.count(company_id, self._for_employees(employee_ids))
 
     async def in_range(
         self,
