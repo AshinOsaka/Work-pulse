@@ -21,6 +21,7 @@ from app.auth.device_auth import resolve_device
 from app.auth.permissions import Permission
 from app.auth.principal import Principal
 from app.core.exceptions import AppError
+from app.schemas.common import Page
 from app.schemas.live import (
     AgentMessage,
     LiveEmployeeList,
@@ -28,7 +29,6 @@ from app.schemas.live import (
     LivePolicyUpdate,
     LiveSessionCreate,
     LiveSessionEventList,
-    LiveSessionList,
     LiveSessionOut,
     ViewerMessage,
 )
@@ -93,14 +93,19 @@ async def start_live_session(
     return await service.start(principal, payload.employee_id, meta, payload.device_id)
 
 
-@router.get("/live/sessions", response_model=LiveSessionList, summary="Live session log (newest first)")
+@router.get(
+    "/live/sessions",
+    response_model=Page[LiveSessionOut],
+    summary="Live session log (newest first)",
+)
 async def list_live_sessions(
     principal: LiveViewer,
     service: LiveServiceDep,
     employee_id: Annotated[str | None, Query(pattern=r"^[0-9a-f]{24}$")] = None,
-    limit: Annotated[int, Query(ge=1, le=200)] = 50,
-) -> LiveSessionList:
-    return await service.history(principal, employee_id, limit)
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 10,
+) -> Page[LiveSessionOut]:
+    return await service.history(principal, employee_id, page=page, page_size=page_size)
 
 
 @router.get("/live/sessions/{session_id}", response_model=LiveSessionOut)
