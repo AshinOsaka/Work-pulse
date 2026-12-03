@@ -1,14 +1,20 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api, toQuery } from '@/lib/api-client'
-import type { LiveEmployeeList, LivePolicy, LiveSession, LiveSessionList } from '@/types/api'
+import type { LiveEmployeeList, LivePolicy, LiveSession, Page } from '@/types/api'
+
+/** One page of the session log: its 1-based number and rows per page. */
+export interface SessionLogPage {
+  page: number
+  pageSize: number
+}
 
 export const liveKeys = {
   all: ['live'] as const,
   policy: () => ['live', 'policy'] as const,
   employees: () => ['live', 'employees'] as const,
   session: (id: string) => ['live', 'session', id] as const,
-  log: () => ['live', 'log'] as const,
+  log: (params: SessionLogPage) => ['live', 'log', params] as const,
 }
 
 export function useLivePolicy() {
@@ -49,12 +55,15 @@ export function useStartLive() {
   })
 }
 
-/** The session log: who watched whom, on which device, when, and how it ended. */
-export function useLiveSessionLog(enabled: boolean) {
+/**
+ * The session log: who watched whom, on which device, when, and how it ended. One page at a time, newest first.
+ * The current page stays on screen while the next one loads, and refreshes every 15 seconds on the same page.
+ */
+export function useLiveSessionLog({ page, pageSize }: SessionLogPage) {
   return useQuery({
-    queryKey: liveKeys.log(),
-    queryFn: () => api.get<LiveSessionList>(`/live/sessions${toQuery({ limit: 100 })}`),
-    enabled,
+    queryKey: liveKeys.log({ page, pageSize }),
+    queryFn: () => api.get<Page<LiveSession>>(`/live/sessions${toQuery({ page, page_size: pageSize })}`),
+    placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   })
 }
