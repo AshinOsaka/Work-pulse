@@ -92,7 +92,7 @@ A viewer can hold up to 4 streams at once, and an employee can be viewed by one 
 |---|---|
 | `GET /api/live/employees` | People in the caller's scope with their device, online state, presence (active or idle), current application, last heartbeat, and whether they can be viewed |
 | `POST /api/live/sessions` | Start a session. Body: `employee_id`, and optionally `device_id`. Company and viewer always come from the signed-in user. |
-| `GET /api/live/sessions` | Session log, newest first (`employee_id`, `limit`) |
+| `GET /api/live/sessions` | Session log, newest first, one page at a time (`employee_id`; `page`, default 1; `page_size`, 1–100, default 10). Returns `items`, `total`, `page`, `page_size` and `pages` |
 | `GET /api/live/sessions/{id}` | Current state, including `connection_state` |
 | `GET /api/live/sessions/{id}/events` | The session's timeline |
 | `POST /api/live/sessions/{id}/stop` | End the session. Idempotent. |

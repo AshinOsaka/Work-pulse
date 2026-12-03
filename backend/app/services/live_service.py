@@ -29,6 +29,7 @@ from app.repositories.organization import (
     EmployeeRepository,
     TeamRepository,
 )
+from app.schemas.common import Page
 from app.schemas.live import (
     CONNECTION_STATE,
     Availability,
@@ -39,7 +40,6 @@ from app.schemas.live import (
     LivePolicyUpdate,
     LiveSessionEventList,
     LiveSessionEventOut,
-    LiveSessionList,
     LiveSessionOut,
     LiveSessionRef,
 )
@@ -53,7 +53,6 @@ from app.services.live_hub import LiveHub
 from app.utils.time import utcnow
 
 MAX_CONCURRENT_PER_VIEWER = 4
-MAX_HISTORY = 200
 _NOT_FOUND = "Live session not found."
 
 
@@ -398,10 +397,14 @@ class LiveService:
                 )
         return await self.get(principal, session_id)
 
-    async def history(self, principal: Principal, employee_id: str | None, limit: int) -> LiveSessionList:
-        """The session log: who watched whom, on which device, when, for how long and why it ended.
+    async def history(
+        self, principal: Principal, employee_id: str | None, *, page: int, page_size: int
+    ) -> Page[LiveSessionOut]:
+        """The session log, one page at a time, newest first: who watched whom, on which device, when, for how
+        long and why it ended.
 
         Scoped like everything else: a manager sees sessions on people in their reporting line, whoever watched.
+        `total` counts the same sessions the pages are cut from.
         """
         scope = await self._scopes.employee_scope(principal)
         if employee_id is not None:
@@ -413,17 +416,24 @@ class LiveService:
             ids = await self._employees.ids_matching(principal.company_id, scope.filter)
         else:
             ids = None
-        sessions = await self._sessions.recent(principal.company_id, ids, min(limit, MAX_HISTORY))
+        total = await self._sessions.count_recent(principal.company_id, ids)
+        skip = (page - 1) * page_size
+        if skip >= total:  # past the last page: nothing to fetch
+            return Page.build(items=[], total=total, page=page, page_size=page_size)
+        sessions = await self._sessions.recent(principal.company_id, ids, skip=skip, limit=page_size)
         people = await self._employees.find_by_ids(
             principal.company_id, list({s.employee_id for s in sessions})
         )
         devices = await self._devices.find_by_ids(principal.company_id, list({s.device_id for s in sessions}))
-        return LiveSessionList(
+        return Page.build(
             items=[
                 self._out(s, people[s.employee_id], devices.get(s.device_id))
                 for s in sessions
                 if s.employee_id in people
-            ]
+            ],
+            total=total,
+            page=page,
+            page_size=page_size,
         )
 
     def can_join(self, principal: Principal, session: LiveSession) -> bool:

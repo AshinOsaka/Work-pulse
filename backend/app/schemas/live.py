@@ -105,10 +105,6 @@ class LiveSessionOut(APIModel):
     connection_state: SessionConnectionState
 
 
-class LiveSessionList(APIModel):
-    items: list[LiveSessionOut]
-
-
 class LiveSessionEventOut(APIModel):
     id: str
     event: LiveEventType

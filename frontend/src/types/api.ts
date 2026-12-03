@@ -864,10 +864,6 @@ export interface LiveSession {
   connection_state: 'waiting_for_peer' | 'negotiating' | 'connected' | 'reconnecting' | 'closed'
 }
 
-export interface LiveSessionList {
-  items: LiveSession[]
-}
-
 export type LiveEventType =
   | 'STREAM_REQUESTED'
   | 'STREAM_AUTHORIZED'
