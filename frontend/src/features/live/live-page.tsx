@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router'
 import { EmptyState } from '@/components/common/empty-state'
 import { FilterSelect, toOptions } from '@/components/common/filter-select'
 import { PageHeader } from '@/components/common/page-header'
+import { Pagination } from '@/components/common/pagination'
 import { PersonAvatar } from '@/components/common/person'
 import { StatTile } from '@/components/common/stat-tile'
 import { VirtualGrid } from '@/components/common/virtual'
@@ -403,9 +404,19 @@ function outcome(session: LiveSession): { label: string; tone: string } {
   }
 }
 
-function SessionLog() {
-  const query = useLiveSessionLog(true)
-  const items = query.data?.items ?? []
+/** The session log tab: one page at a time, 10 rows by default. Refreshes every 15 seconds on the same page. */
+export function SessionLog() {
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const query = useLiveSessionLog({ page, pageSize })
+  const data = query.data
+  const items = data?.items ?? []
+  // Once a page has loaded, its `pages` is current. If the log has shrunk (removing an employee also removes their
+  // sessions), move to the last page that still exists instead of showing an empty one. This adjusts state while
+  // rendering, the pattern React recommends for derived state; the guard makes it settle after one step.
+  const lastPage = data && !query.isPlaceholderData ? data.pages : undefined
+  const beyondLastPage = lastPage !== undefined && page > lastPage
+  if (beyondLastPage) setPage(lastPage)
   if (query.isError) {
     return (
       <Card>
@@ -420,20 +431,23 @@ function SessionLog() {
         <h2 className="font-semibold">Session log</h2>
         <span className="text-[12px] text-muted-foreground">Every live view of people you manage, newest first. Video is never recorded.</span>
       </div>
-      {!query.data ? (
+      {!data || beyondLastPage ? (
         <div className="space-y-2 p-5">
           {Array.from({ length: 4 }, (_, i) => (
             <Skeleton key={i} className="h-10" />
           ))}
         </div>
-      ) : items.length === 0 ? (
+      ) : data.total === 0 ? (
         <EmptyState
           icon={ScrollText}
           title="No live sessions yet"
           description="Each live view is listed here with who watched, the device and how long it lasted."
         />
       ) : (
-        <div className="relative overflow-x-auto">
+        <div
+          className={cn('relative overflow-x-auto transition-opacity', query.isPlaceholderData && 'opacity-60')}
+          aria-busy={query.isPlaceholderData}
+        >
           <Table>
             <caption className="sr-only">Live session log</caption>
             <TableHeader>
@@ -482,6 +496,21 @@ function SessionLog() {
               })}
             </TableBody>
           </Table>
+        </div>
+      )}
+      {data && data.total > 0 && !beyondLastPage && (
+        <div className="border-t">
+          <Pagination
+            page={data.page}
+            pages={data.pages}
+            pageSize={data.page_size}
+            total={data.total}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size)
+              setPage(1)
+            }}
+          />
         </div>
       )}
     </Card>
