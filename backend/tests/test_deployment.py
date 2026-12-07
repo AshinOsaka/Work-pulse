@@ -20,7 +20,7 @@ from app.core.config import Settings
 from app.core.observability import clear_error_reporters, register_error_reporter
 from app.repositories.base import CASE_INSENSITIVE, sync_indexes
 from app.services.email_service import EmailDeliveryError, EmailMessage, SmtpEmailSender
-from tests.conftest import register, unique_email
+from tests.conftest import register, unique_email, unique_employee_code
 
 SECRET = "x" * 48
 SAFE_PRODUCTION: dict[str, Any] = {
@@ -62,7 +62,9 @@ def test_unsafe_production_settings_refuse_to_start(override: dict[str, Any], ex
 
 def test_a_single_api_process_runs_without_redis() -> None:
     """One process (e.g. a Render service with a disk) shares realtime events in memory: Redis is optional."""
-    assert Settings(**(SAFE_PRODUCTION | {"redis_url": None})).configuration_problems() == []
+    # Ignore any local .env file: it may set API_WORKERS above 1, which does need Redis.
+    settings = Settings(**(SAFE_PRODUCTION | {"redis_url": None}), _env_file=None)
+    assert settings.configuration_problems() == []
 
 
 def test_every_problem_is_listed_at_once() -> None:
@@ -220,7 +222,7 @@ def test_failed_invitation_keeps_the_employee_and_says_so(app_client: TestClient
     try:
         r = app_client.post(
             "/api/employees",
-            json={"full_name": "Ivo Invite", "email": email, "invite": True},
+            json={"full_name": "Ivo Invite", "email": email, "employee_code": unique_employee_code(), "invite": True},
             headers=headers,
         )
     finally:

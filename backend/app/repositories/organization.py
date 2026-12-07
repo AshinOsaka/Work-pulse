@@ -168,6 +168,20 @@ class EmployeeRepository(TenantRepository[Employee]):
                 {"$set": {"work_profile_id": profile_id}},
             )
 
+    async def ids_by_code(self, company_id: ObjectId) -> dict[str, list[ObjectId]]:
+        """Every employee id by upper-cased `employee_code` (former employees included, so their history stays
+        theirs). A list, because codes stored before upper-casing may differ only by case: callers must treat
+        more than one id as ambiguous rather than pick one."""
+        result: dict[str, list[ObjectId]] = {}
+        cursor = self._collection.find(
+            self._scoped(company_id, {"employee_code": {"$type": "string"}}), projection={"employee_code": 1}
+        )
+        async for document in cursor:
+            code = str(document["employee_code"]).strip().upper()
+            if code:
+                result.setdefault(code, []).append(document["_id"])
+        return result
+
     async def search(self, company_id: ObjectId, query: EmployeeQuery) -> tuple[list[Employee], int]:
         mongo_filter = self._scoped(company_id, query.to_filter())
         direction = DESCENDING if query.descending else ASCENDING
@@ -213,6 +227,19 @@ class EmployeeRepository(TenantRepository[Employee]):
 
     async def get_by_email(self, company_id: ObjectId, email: str) -> Employee | None:
         return await self._find_one(self._scoped(company_id, {"email": email}))
+
+    async def code_in_use(
+        self, company_id: ObjectId, code: str, *, exclude_id: ObjectId | None = None
+    ) -> bool:
+        """Whether an employee of the company has `code`, ignoring case (codes stored before upper-casing may be
+        lower-case, and the unique index compares exactly)."""
+        query: Document = {"employee_code": code}
+        if exclude_id is not None:
+            query["_id"] = {"$ne": exclude_id}
+        found = await self._collection.find_one(
+            self._scoped(company_id, query), projection={"_id": 1}, collation=CASE_INSENSITIVE
+        )
+        return found is not None
 
     async def get_by_user_id(self, company_id: ObjectId, user_id: ObjectId) -> Employee | None:
         return await self._find_one(self._scoped(company_id, {"user_id": user_id}))

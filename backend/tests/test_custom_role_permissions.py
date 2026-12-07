@@ -21,7 +21,11 @@ def test_a_custom_role_grants_exactly_the_chosen_permissions(ws: Workspace, clie
     me = ws.get("/auth/me", token=hr.token).json()
     assert sorted(me["permissions"]) == sorted(HR)
     # Can do what was ticked: add an employee (Manage employees)...
-    added = ws.post("/employees", {"full_name": "New Starter", "email": "new.starter@example.com"}, token=hr.token)
+    added = ws.post(
+        "/employees",
+        {"full_name": "New Starter", "email": "new.starter@example.com", "employee_code": "NEW-1"},
+        token=hr.token,
+    )
     assert added.status_code == 201, added.text
     # ...and nothing that wasn't, even though a Manager could: screenshots, live view.
     assert ws.get("/screenshots", token=hr.token).status_code == 403

@@ -136,6 +136,16 @@ class Settings(BaseSettings):
     # How often the productivity cache is refreshed for recent days (seconds).
     productivity_warm_seconds: float = Field(default=600, ge=1, le=86_400)
 
+    # --- Dialync integration -----------------------------------------------
+    # Base URL of the Dialync API, set by the operator (never per workspace, so tenants can't point the server at
+    # internal addresses). Empty turns the integration off: no sync runs and workspaces can't connect.
+    dialync_api_url: str = ""
+    dialync_request_timeout_seconds: float = Field(default=15, ge=3, le=120)
+    dialync_sync_interval_seconds: int = Field(default=300, ge=30, le=3600)
+    dialync_initial_backfill_days: int = Field(default=7, ge=1, le=90)
+    dialync_sync_lookback_days: int = Field(default=2, ge=1, le=14)
+
+
     # --- Abuse protection ------------------------------------------------------
     # Public self-service workspace registration. A single-company deployment sets this false after creating
     # its workspace, so no one else can create one through the site (employees still join by invitation).
@@ -318,6 +328,8 @@ class Settings(BaseSettings):
             problems.append("DEBUG must be false in production.")
         if not self.frontend_url.startswith("https://"):
             problems.append("FRONTEND_URL must be an https:// address in production.")
+        if self.dialync_api_url and not self.dialync_api_url.startswith("https://"):
+            problems.append("DIALYNC_API_URL must be an https:// address in production (it carries API keys).")
         if not self.refresh_cookie_secure:
             problems.append(
                 "REFRESH_COOKIE_SECURE must be true in production (the sign-in cookie needs HTTPS)."

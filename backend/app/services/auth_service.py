@@ -143,8 +143,14 @@ class AuthService:
             await self._companies.delete_by_id(company.id)
             raise ConflictError("An account with this email already exists.", code="email_taken") from exc
 
-        # The founding admin is also an employee of their own workspace.
-        employee = Employee(company_id=company.id, full_name=user.full_name, email=email, user_id=user.id)
+        # The founding admin is also an employee of their own workspace (a new company: their code can't be taken).
+        employee = Employee(
+            company_id=company.id,
+            full_name=user.full_name,
+            email=email,
+            user_id=user.id,
+            employee_code=data.employee_code,
+        )
         await self._employees.create(company.id, employee)
         user = await self._users.update_by_id(company.id, user.id, {"employee_id": employee.id}) or user
 

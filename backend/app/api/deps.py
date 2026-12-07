@@ -85,6 +85,21 @@ from app.services.token_service import TokenService
 from app.services.user_admin_service import UserAdminService
 from app.services.work.service import WorkService
 
+from app.repositories.dialync import DialyncConnectionRepository
+from app.services.dialync.service import DialyncService
+
+
+def get_dialync_service(db: DbDep, settings: SettingsDep) -> DialyncService:
+    return DialyncService(
+        repository=DialyncConnectionRepository(db),
+        settings=settings,
+    )
+
+DialyncServiceDep = Annotated[
+    DialyncService,
+    Depends(on_event_loop(get_dialync_service)),
+]
+
 
 def get_request_meta(request: Request) -> RequestMeta:
     return RequestMeta(

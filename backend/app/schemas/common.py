@@ -4,7 +4,7 @@ from functools import lru_cache
 from typing import Annotated, Any, Generic, TypeVar
 from zoneinfo import available_timezones
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 T = TypeVar("T")
 
@@ -55,3 +55,21 @@ def _validate_timezone(value: str) -> str:
 
 ObjectIdStr = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{24}$", examples=["665f1c2e8b3e4a0012345678"])]
 Timezone = Annotated[str, AfterValidator(_validate_timezone)]
+
+EMPLOYEE_CODE_MAX_LENGTH = 32
+EMPLOYEE_CODE_PATTERN = r"^[A-Za-z0-9._\-]+$"
+
+#: A company's own code for an employee (e.g. "OSK-ANG-0001"): the business identifier other systems such as
+#: Dialync match people by, never the database id. The one definition of what a code may be: incoming codes are
+#: trimmed, must be 1-32 letters, digits, ".", "_" or "-", and are stored upper-cased. Uniqueness within a company
+#: (case-insensitive) is checked by EmployeeService.
+EmployeeCode = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        to_upper=True,
+        min_length=1,
+        max_length=EMPLOYEE_CODE_MAX_LENGTH,
+        pattern=EMPLOYEE_CODE_PATTERN,
+    ),
+]

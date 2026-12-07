@@ -52,6 +52,7 @@ def admin() -> dict[str, Any]:
             "company_name": f"Agent E2E {uuid.uuid4().hex[:5]}",
             "full_name": "Eddie Endtoend",
             "email": email,
+            "employee_code": "E2E-ADMIN",
             "password": PASSWORD,
         },
         timeout=20,

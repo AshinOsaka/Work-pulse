@@ -10,7 +10,7 @@ from pydantic import EmailStr, Field, field_validator
 from app.auth.permissions import Permission, Role
 from app.models.organization import DeviceOs, DeviceStatus, EmployeeStatus, EmploymentType
 from app.models.user import UserStatus
-from app.schemas.common import APIModel, ObjectIdStr, Timezone
+from app.schemas.common import APIModel, EmployeeCode, ObjectIdStr, Timezone
 
 # --------------------------------------------------------------------------- references
 
@@ -126,7 +126,6 @@ class EmployeeDetailOut(EmployeeOut):
 
 
 class _EmployeeFields(APIModel):
-    employee_code: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9._\-]+$")
     job_title: str | None = Field(default=None, max_length=120)
     department_id: ObjectIdStr | None = None
     team_id: ObjectIdStr | None = None
@@ -147,6 +146,8 @@ class _EmployeeFields(APIModel):
 class EmployeeCreate(_EmployeeFields):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr
+    #: Required for every new employee (unique within the company, whatever the case).
+    employee_code: EmployeeCode
     invite: bool = Field(default=False, description="Create a user account and e-mail an invitation.")
     #: Role key to grant on invite — a built-in Role value or a custom company role.
     role: str = Field(default=Role.EMPLOYEE.value, max_length=60)
@@ -157,7 +158,9 @@ class EmployeeUpdate(APIModel):
 
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     email: EmailStr | None = None
-    employee_code: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9._\-]+$")
+    #: Omit to keep the current code. An assigned code can be changed but not removed: null is refused unless the
+    #: employee has no code yet (older records), when it changes nothing.
+    employee_code: EmployeeCode | None = None
     job_title: str | None = Field(default=None, max_length=120)
     department_id: ObjectIdStr | None = None
     team_id: ObjectIdStr | None = None

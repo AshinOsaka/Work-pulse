@@ -70,6 +70,14 @@ _ACCESS_BY_USER_STATUS: dict[UserStatus, AccessState] = {
 _REQUIRED_FIELDS = ("full_name", "email", "employment_type", "timezone")
 
 
+def _code_taken_error() -> ConflictError:
+    return ConflictError(
+        "Another employee already uses this employee ID.",
+        code="employee_code_taken",
+        details={"field": "employee_code"},
+    )
+
+
 def employee_ref(employee: Employee) -> EmployeeRef:
     return EmployeeRef(
         id=str(employee.id),
@@ -223,6 +231,7 @@ class EmployeeService:
                 code="email_taken",
                 details={"field": "email"},
             )
+        await self._ensure_code_available(company_id, data.employee_code)
 
         relations = await self._validate_relations(
             company_id,
@@ -235,7 +244,7 @@ class EmployeeService:
             company_id=company_id,
             full_name=data.full_name,
             email=email,
-            employee_code=data.employee_code or None,
+            employee_code=data.employee_code,
             job_title=data.job_title or None,
             department_id=relations.department_id,
             team_id=relations.team_id,
@@ -303,6 +312,11 @@ class EmployeeService:
                     details={"field": "email"},
                 )
 
+        if "employee_code" in changes and not await self._is_code_change(
+            principal.company_id, employee, changes["employee_code"]
+        ):
+            del changes["employee_code"]
+
         relation_keys = {"department_id", "team_id", "manager_employee_id"}
         if relation_keys & changes.keys():
             relations = await self._validate_relations(
@@ -326,7 +340,7 @@ class EmployeeService:
 
         if "hired_on" in changes:
             changes["hired_on"] = date_to_datetime(changes["hired_on"])
-        for optional in ("employee_code", "job_title", "location"):
+        for optional in ("job_title", "location"):
             if optional in changes and not changes[optional]:
                 changes[optional] = None
 
@@ -479,6 +493,7 @@ class EmployeeService:
             "productivity_daily",
             "devices",
             "notifications",
+            "dialync_calls",
         ):
             await self._db[name].delete_many(by_employee)
         await self._db["tasks"].update_many(
@@ -763,15 +778,36 @@ class EmployeeService:
 
         return _Relations(department_id, team_id, manager_id)
 
+    async def _ensure_code_available(
+        self, company_id: ObjectId, code: str, *, exclude_id: ObjectId | None = None
+    ) -> None:
+        """Codes are unique within a company whatever their case. New codes are all upper-case, so the unique
+        index still catches two requests racing for the same code."""
+        if await self._employees.code_in_use(company_id, code, exclude_id=exclude_id):
+            raise _code_taken_error()
+
+    async def _is_code_change(self, company_id: ObjectId, employee: Employee, code: str | None) -> bool:
+        """Check a requested employee-code update; False when it changes nothing and is dropped."""
+        if code is None:
+            if employee.employee_code:
+                raise BadRequestError(
+                    "An assigned employee ID can be changed but not removed.",
+                    code="employee_code_required",
+                    details={"field": "employee_code"},
+                )
+            return False  # an older employee without a code: nothing to clear
+        if employee.employee_code and employee.employee_code.upper() == code:
+            # Their own code, re-sent (e.g. a whole form saved): kept exactly as stored, even if it predates
+            # upper-casing.
+            return False
+        await self._ensure_code_available(company_id, code, exclude_id=employee.id)
+        return True
+
     @staticmethod
     def _duplicate_error(exc: DuplicateKeyError) -> ConflictError:
         fields = duplicate_key_fields(exc)
         if "employee_code" in fields:
-            return ConflictError(
-                "Another employee already uses this employee ID.",
-                code="employee_code_taken",
-                details={"field": "employee_code"},
-            )
+            return _code_taken_error()
         return ConflictError(
             "An employee with this email already exists.",
             code="employee_email_taken",

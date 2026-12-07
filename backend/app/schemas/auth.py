@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import EmailStr, Field, field_validator
 
 from app.auth.permissions import Permission
-from app.schemas.common import APIModel, Timezone
+from app.schemas.common import APIModel, EmployeeCode, Timezone
 from app.schemas.company import CompanyOut, CompanySize
 from app.schemas.user import UserOut
 
@@ -27,6 +27,8 @@ class RegisterRequest(APIModel):
     company_name: str = Field(min_length=2, max_length=120)
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr
+    #: The founding admin's own employee code: they become the workspace's first employee.
+    employee_code: EmployeeCode
     password: str = Field(max_length=PASSWORD_MAX_LENGTH)
     company_size: CompanySize | None = None
     industry: str | None = Field(default=None, max_length=80)

@@ -11,7 +11,7 @@ from typing import Any
 from bson import ObjectId
 from fastapi.testclient import TestClient
 
-from tests.conftest import unique_email
+from tests.conftest import unique_email, unique_employee_code
 from tests.org_helpers import Workspace, auth
 from tests.test_agent_api import enrol_member
 from tests.test_live import agent_socket, working
@@ -25,7 +25,13 @@ def together(n: int, call: Callable[[], Any]) -> list[Any]:
 
 def test_registering_the_same_email_twice_at_once(client: TestClient) -> None:
     email = unique_email("race")
-    body = {"company_name": "Race Co", "full_name": "Ray Race", "email": email, "password": "Sup3rSecretPass"}
+    body = {
+        "company_name": "Race Co",
+        "full_name": "Ray Race",
+        "email": email,
+        "employee_code": "RAY-1",
+        "password": "Sup3rSecretPass",
+    }
     statuses = Counter(
         r.status_code for r in together(6, lambda: client.post("/api/auth/register", json=body))
     )
@@ -34,13 +40,12 @@ def test_registering_the_same_email_twice_at_once(client: TestClient) -> None:
 
 def test_adding_the_same_employee_twice_at_once(ws: Workspace, client: TestClient, sync_db: Any) -> None:
     email = unique_email("dup")
+    body = {"full_name": "Dee Dup", "email": email, "employee_code": unique_employee_code()}
     statuses = Counter(
         r.status_code
         for r in together(
             5,
-            lambda: client.post(
-                "/api/employees", json={"full_name": "Dee Dup", "email": email}, headers=auth(ws.admin.token)
-            ),
+            lambda: client.post("/api/employees", json=body, headers=auth(ws.admin.token)),
         )
     )
     assert statuses[201] == 1, statuses

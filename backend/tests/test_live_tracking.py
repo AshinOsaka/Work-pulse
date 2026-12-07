@@ -323,6 +323,7 @@ def test_cloudflare_turn_is_fetched_once_and_cached(monkeypatch: pytest.MonkeyPa
         jwt_secret=SECRET,
         cloudflare_turn_key_id="key-123",
         cloudflare_turn_api_token=SecretStr("token-abc"),
+        _env_file=None,  # a local .env's LIVE_STUN_URLS would add a second ICE server
     )
     provider = IceServerProvider(settings)
     assert provider.cloudflare_enabled

@@ -1,3 +1,4 @@
+
 from fastapi import APIRouter
 
 from app.api.routes import (
@@ -9,6 +10,7 @@ from app.api.routes import (
     auth,
     auto_reports,
     devices,
+    dialync,
     employees,
     health,
     live,
@@ -28,6 +30,7 @@ from app.api.routes import (
 from app.websocket.router import router as websocket_router
 
 api_router = APIRouter()
+
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(users.router)
@@ -51,4 +54,5 @@ api_router.include_router(assistant.router)
 api_router.include_router(audit.router)
 api_router.include_router(privacy.router)
 api_router.include_router(telemetry.router)
+api_router.include_router(dialync.router)
 api_router.include_router(websocket_router)

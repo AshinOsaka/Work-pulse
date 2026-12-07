@@ -14,6 +14,8 @@ export interface RegisterInput {
   company_name: string
   full_name: string
   email: string
+  /** The founding admin's own employee code (checked, trimmed and upper-cased by the API). */
+  employee_code: string
   password: string
   company_size?: string | null
   timezone?: string

@@ -48,6 +48,12 @@ from app.repositories.work import (
 from app.services.productivity.day_cache import ProductivityDayRepository
 from app.services.productivity.summaries import DailySummaryRepository
 
+from app.repositories.dialync import (
+    DialyncCallRepository,
+    DialyncConnectionRepository,
+)
+
+
 # Every repository registered here gets its indexes created at startup.
 ALL_REPOSITORIES: tuple[type[BaseRepository], ...] = (  # type: ignore[type-arg]
     CompanyRepository,
@@ -93,6 +99,8 @@ ALL_REPOSITORIES: tuple[type[BaseRepository], ...] = (  # type: ignore[type-arg]
     RateLimitRepository,
     ProductivityDayRepository,
     DailySummaryRepository,
+    DialyncConnectionRepository,
+    DialyncCallRepository,
 )
 
 __all__ = [
@@ -118,4 +126,6 @@ __all__ = [
     "TenantRepository",
     "UserRepository",
     "WorkSessionRepository",
+    "DialyncCallRepository",
+    "DialyncConnectionRepository",
 ]

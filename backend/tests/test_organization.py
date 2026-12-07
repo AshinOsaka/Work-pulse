@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import register, unique_email
+from tests.conftest import register, unique_email, unique_employee_code
 from tests.org_helpers import Workspace, auth
 
 # --------------------------------------------------------------------------- creation
@@ -58,6 +58,7 @@ def test_create_employee_validation(ws: Workspace) -> None:
         {
             "full_name": "Ann Lee",
             "email": unique_email(),
+            "employee_code": unique_employee_code(),
             "department_id": support["id"],
             "team_id": team["id"],
         },
@@ -66,12 +67,21 @@ def test_create_employee_validation(ws: Workspace) -> None:
     assert mismatch.json()["error"]["code"] == "team_department_mismatch"
 
     missing = ws.post(
-        "/employees", {"full_name": "Ann Lee", "email": unique_email(), "department_id": "0" * 24}
+        "/employees",
+        {
+            "full_name": "Ann Lee",
+            "email": unique_email(),
+            "employee_code": unique_employee_code(),
+            "department_id": "0" * 24,
+        },
     )
     assert missing.json()["error"]["code"] == "invalid_department"
 
     first = ws.employee("Dup Person", employee_code="E-42")
-    dup_email = ws.post("/employees", {"full_name": "Other", "email": first["email"].upper()})
+    dup_email = ws.post(
+        "/employees",
+        {"full_name": "Other", "email": first["email"].upper(), "employee_code": unique_employee_code()},
+    )
     assert dup_email.status_code == 409
     assert dup_email.json()["error"]["code"] == "employee_email_taken"
     dup_code = ws.post("/employees", {"full_name": "Other", "email": unique_email(), "employee_code": "E-42"})
@@ -411,13 +421,23 @@ def test_tenant_isolation(ws: Workspace, client: TestClient) -> None:
     # Foreign references cannot be attached to the rival's records either.
     foreign_ref = ws.post(
         "/employees",
-        {"full_name": "Cross Ref", "email": unique_email(), "department_id": dept["id"]},
+        {
+            "full_name": "Cross Ref",
+            "email": unique_email(),
+            "employee_code": unique_employee_code(),
+            "department_id": dept["id"],
+        },
         token=rival,
     )
     assert foreign_ref.json()["error"]["code"] == "invalid_department"
     foreign_manager = ws.post(
         "/employees",
-        {"full_name": "Cross Ref", "email": unique_email(), "manager_employee_id": target.employee_id},
+        {
+            "full_name": "Cross Ref",
+            "email": unique_email(),
+            "employee_code": unique_employee_code(),
+            "manager_employee_id": target.employee_id,
+        },
         token=rival,
     )
     assert foreign_manager.json()["error"]["code"] == "invalid_manager"
@@ -460,7 +480,13 @@ def test_invite_requires_user_manage_and_assignable_role(ws: Workspace) -> None:
     assert forbidden.status_code == 403
     too_high = ws.post(
         "/employees",
-        {"full_name": "Sue Super", "email": unique_email(), "invite": True, "role": "SUPER_ADMIN"},
+        {
+            "full_name": "Sue Super",
+            "email": unique_email(),
+            "employee_code": unique_employee_code(),
+            "invite": True,
+            "role": "SUPER_ADMIN",
+        },
     )
     assert too_high.json()["error"]["code"] == "role_not_assignable"
 

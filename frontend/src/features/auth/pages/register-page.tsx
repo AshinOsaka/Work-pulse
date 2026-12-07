@@ -32,7 +32,7 @@ function RegisterForm() {
   const navigate = useNavigate()
   const register = useRegister()
   const [timezone] = useState(detectTimezone)
-  const [form, setForm] = useState({ company_name: '', full_name: '', email: '', password: '' })
+  const [form, setForm] = useState({ company_name: '', full_name: '', email: '', employee_code: '', password: '' })
   const [size, setSize] = useState<(typeof SIZES)[number] | null>(null)
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({})
 
@@ -51,6 +51,7 @@ function RegisterForm() {
     const issues: Record<string, string> = {}
     if (form.company_name.trim().length < 2) issues.company_name = 'Enter your company name.'
     if (form.full_name.trim().length < 2) issues.full_name = 'Enter your full name.'
+    if (!form.employee_code.trim()) issues.employee_code = 'Enter your employee ID.'
     const passwordIssue = passwordIssues(form.password)
     if (passwordIssue) issues.password = passwordIssue
     setClientErrors(issues)
@@ -118,6 +119,17 @@ function RegisterForm() {
           value={form.full_name}
           onChange={update('full_name')}
           error={errors.full_name}
+        />
+        <FormField
+          label="Your employee ID"
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          placeholder="EMP-0001"
+          value={form.employee_code}
+          onChange={update('employee_code')}
+          error={errors.employee_code}
+          hint="The ID your company uses for you. Letters, numbers, dots, dashes and underscores."
         />
         <FormField
           label="Work email"

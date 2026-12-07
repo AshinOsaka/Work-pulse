@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.auth.permissions import Permission, Role, permissions_for_role
-from tests.conftest import unique_email
+from tests.conftest import unique_email, unique_employee_code
 from tests.org_helpers import Actor, Workspace, auth
 from tests.test_agent_api import enrol_member
 from tests.test_live import agent_socket, working
@@ -27,7 +27,7 @@ def matrix(target: Actor) -> list[tuple[str, str, Any, Permission]]:
     return [
         # Employees
         ("GET", "/api/employees", None, Permission.EMPLOYEE_VIEW),
-        ("POST", "/api/employees", {"full_name": "New Person", "email": unique_email("rbac")}, Permission.EMPLOYEE_MANAGE),
+        ("POST", "/api/employees", {"full_name": "New Person", "email": unique_email("rbac"), "employee_code": unique_employee_code("RBAC")}, Permission.EMPLOYEE_MANAGE),
         ("POST", "/api/departments", {"name": f"Dept {unique_email('d')[:8]}"}, Permission.EMPLOYEE_MANAGE),
         # Screenshots
         ("GET", "/api/screenshots", None, Permission.SCREENSHOT_VIEW),

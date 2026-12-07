@@ -141,7 +141,7 @@ npm run typecheck && npm run lint && npm run build
 |--------|------|------|-------|
 | GET  | `/api/health` | – | Readiness check with database latency (503 when degraded) |
 | GET  | `/api/health/live` | – | Liveness probe |
-| POST | `/api/auth/register` | – | Creates a company and its first Company Admin |
+| POST | `/api/auth/register` | – | Creates a company and its first Company Admin (`employee_code` required: the admin's own) |
 | POST | `/api/auth/login` | – | Returns an access token and sets the httpOnly refresh cookie |
 | POST | `/api/auth/refresh` | cookie | Rotates the refresh token; reuse revokes the session family |
 | POST | `/api/auth/logout` | cookie | Revokes the refresh token |
@@ -163,9 +163,9 @@ npm run typecheck && npm run lint && npm run build
 | GET  | `/api/activity/feed` | `EMPLOYEE_VIEW` | Workforce events from the audit trail, newest first; `limit`, `team_id` (scoped) |
 | GET  | `/api/employees` | `EMPLOYEE_VIEW` | `search`, `status` (repeatable), `department_id`, `team_id`, `manager_id`, `sort`, `order`, `page`, `page_size` (scoped) |
 | GET  | `/api/employees/options`, `/api/employees/managers` | `EMPLOYEE_VIEW` | Lightweight lists for pickers and filters |
-| POST | `/api/employees` | `EMPLOYEE_MANAGE` | Create; `invite=true` also creates an account (needs `USER_MANAGE`) |
+| POST | `/api/employees` | `EMPLOYEE_MANAGE` | Create; `employee_code` required (1-32 letters, digits, `.`, `_`, `-`; trimmed, upper-cased, unique in the company whatever the case); `invite=true` also creates an account (needs `USER_MANAGE`) |
 | GET  | `/api/employees/{id}` | bearer + scope | Everyone can read their own profile |
-| PATCH| `/api/employees/{id}` | `EMPLOYEE_MANAGE` | Partial update; validates team/department and reporting cycles |
+| PATCH| `/api/employees/{id}` | `EMPLOYEE_MANAGE` | Partial update; validates team/department and reporting cycles; an assigned `employee_code` can be changed but not removed |
 | POST | `/api/employees/{id}/status` | `EMPLOYEE_MANAGE` | `active`, `on_leave` or `terminated` (terminating revokes access) |
 | POST | `/api/employees/{id}/invite` | `EMPLOYEE_MANAGE` + `USER_MANAGE` | Invite, or resend an invitation |
 | GET/POST | `/api/employees/{id}/devices` | scope / `EMPLOYEE_MANAGE` | List devices, or register one (returns a one-time enrolment code) |

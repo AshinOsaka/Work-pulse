@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import CapturingEmailSender, register, unique_email
+from tests.conftest import CapturingEmailSender, register, unique_email, unique_employee_code
 
 
 def auth(token: str) -> dict[str, str]:
@@ -46,7 +46,13 @@ class Workspace:
 
     def employee(self, name: str, **fields: Any) -> dict[str, Any]:
         response = self.post(
-            "/employees", {"full_name": name, "email": unique_email(name.split()[0].lower()), **fields}
+            "/employees",
+            {
+                "full_name": name,
+                "email": unique_email(name.split()[0].lower()),
+                "employee_code": unique_employee_code(),
+                **fields,
+            },
         )
         assert response.status_code == 201, response.text
         return response.json()  # type: ignore[no-any-return]

@@ -33,6 +33,7 @@ def test_register_duplicate_email_conflicts(client: TestClient) -> None:
             "company_name": "Other",
             "full_name": "Bob",
             "email": email.upper(),
+            "employee_code": "BOB-1",
             "password": "Another1Pass",
         },
     )

@@ -75,6 +75,9 @@ def settings(mongo_url: str, test_db_name: str, storage_dir: str) -> Settings:
         # database from the dev stack's), otherwise the in-process broker.
         redis_url=os.environ.get("TEST_REDIS_URL") or None,
         environment="test",
+        # Ignore the developer's local .env (e.g. LIVE_STUN_URLS, API_WORKERS): tests start from the defaults.
+        # Environment variables (JWT_SECRET, MONGODB_URL above) still apply.
+        _env_file=None,
     )  # type: ignore[call-arg]
 
 
@@ -111,11 +114,16 @@ def unique_email(prefix: str = "user") -> str:
     return f"{prefix}.{uuid.uuid4().hex[:8]}@example.com"
 
 
+def unique_employee_code(prefix: str = "EMP") -> str:
+    return f"{prefix}-{uuid.uuid4().hex[:8].upper()}"
+
+
 def register(client: TestClient, **overrides: object) -> dict[str, object]:
     payload = {
         "company_name": "Acme Analytics",
         "full_name": "Ada Admin",
         "email": unique_email("admin"),
+        "employee_code": "ADMIN-001",
         "password": "Sup3rSecretPass",
         **overrides,
     }

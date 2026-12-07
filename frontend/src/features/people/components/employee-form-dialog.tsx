@@ -150,11 +150,14 @@ function EmployeeFormDialogInner({ open, onOpenChange, employee, onSaved }: Empl
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
+    const employeeCode = form.employee_code.trim()
     const payload: EmployeeInput = {
       full_name: form.full_name.trim(),
       email: form.email.trim(),
       job_title: form.job_title.trim() || null,
-      employee_code: form.employee_code.trim() || null,
+      // Required for new people. When editing, blank is sent as null: ignored for someone without a code yet (older
+      // records), refused by the API for someone who already has one.
+      employee_code: isEdit ? employeeCode || null : employeeCode,
       department_id: form.department_id,
       team_id: form.team_id,
       manager_employee_id: form.manager_employee_id,
@@ -230,7 +233,11 @@ function EmployeeFormDialogInner({ open, onOpenChange, employee, onSaved }: Empl
               value={form.employee_code}
               onChange={(e) => set('employee_code', e.target.value)}
               error={fieldError('employee_code')}
-              placeholder="Optional, e.g. EMP-0042"
+              placeholder="e.g. EMP-0042"
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              hint={isEdit && !employee?.employee_code ? 'Not set yet: add the ID your company uses for them.' : undefined}
             />
           </section>
 
