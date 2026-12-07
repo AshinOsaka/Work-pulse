@@ -21,8 +21,7 @@ def default_data_dir() -> Path:
 
 @dataclass(frozen=True)
 class AgentConfig:
-    # api_url: str = "http://localhost:8080/api"
-    api_url: str = "http://localhost:5173/api"
+    api_url: str = "http://localhost:8080/api"
     data_dir: Path = field(default_factory=default_data_dir)
     heartbeat_interval: float = 60.0
     sync_interval: float = 30.0

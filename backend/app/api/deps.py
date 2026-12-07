@@ -25,6 +25,7 @@ from app.repositories.auth_tokens import (
     RefreshTokenRepository,
 )
 from app.repositories.company import CompanyRepository
+from app.repositories.dialync import DialyncConnectionRepository
 from app.repositories.live import LiveSessionEventRepository, LiveSessionRepository
 from app.repositories.notification import NotificationPreferencesRepository, NotificationRepository
 from app.repositories.organization import (
@@ -64,6 +65,7 @@ from app.services.auth_service import AuthService
 from app.services.context import RequestMeta
 from app.services.device_service import DeviceService
 from app.services.device_watch import DeviceWatchService
+from app.services.dialync.service import DialyncService
 from app.services.email_service import EmailSender, EmailService
 from app.services.employee_service import EmployeeService
 from app.services.live_hub import LiveHub
@@ -84,9 +86,6 @@ from app.services.time_claim_service import TimeClaimService
 from app.services.token_service import TokenService
 from app.services.user_admin_service import UserAdminService
 from app.services.work.service import WorkService
-
-from app.repositories.dialync import DialyncConnectionRepository
-from app.services.dialync.service import DialyncService
 
 
 def get_dialync_service(db: DbDep, settings: SettingsDep) -> DialyncService:

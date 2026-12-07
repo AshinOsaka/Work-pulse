@@ -9,8 +9,7 @@ x-api-environment: &api-environment
   ENVIRONMENT: ${ENVIRONMENT:-development}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
   LOG_JSON: ${LOG_JSON:-false}
-  # FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
-  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+  FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
   CORS_ORIGINS: ${CORS_ORIGINS:-}
   MONGODB_URL: mongodb://${MONGO_APP_USERNAME}:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DB:-workpulse}?authSource=${MONGODB_DB:-workpulse}
   MONGODB_DB: ${MONGODB_DB:-workpulse}

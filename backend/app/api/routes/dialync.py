@@ -1,8 +1,10 @@
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
 
+from app.api.deps import DialyncServiceDep
 from app.auth.dependencies import CurrentPrincipal, require_permissions
 from app.auth.permissions import Permission
-from app.api.deps import DialyncServiceDep
 from app.schemas.dialync import (
     DialyncConnectIn,
     DialyncConnectionOut,
@@ -23,7 +25,7 @@ router = APIRouter(
 async def connection_status(
     principal: CurrentPrincipal,
     service: DialyncServiceDep,
-):
+) -> dict[str, Any]:
     return await service.status(principal.company_id)
 
 
@@ -36,7 +38,7 @@ async def connect_dialync(
     payload: DialyncConnectIn,
     principal: CurrentPrincipal,
     service: DialyncServiceDep,
-):
+) -> dict[str, Any]:
     try:
         await service.connect(principal.company_id, payload.api_key)
         return await service.status(principal.company_id)
@@ -57,6 +59,6 @@ async def connect_dialync(
 async def disconnect_dialync(
     principal: CurrentPrincipal,
     service: DialyncServiceDep,
-):
+) -> dict[str, Any]:
     await service.disconnect(principal.company_id)
     return await service.status(principal.company_id)

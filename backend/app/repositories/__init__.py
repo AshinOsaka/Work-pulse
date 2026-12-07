@@ -10,6 +10,10 @@ from app.repositories.auth_tokens import (
 )
 from app.repositories.base import BaseRepository, GlobalRepository, TenantRepository
 from app.repositories.company import CompanyRepository
+from app.repositories.dialync import (
+    DialyncCallRepository,
+    DialyncConnectionRepository,
+)
 from app.repositories.live import LiveSessionEventRepository, LiveSessionRepository
 from app.repositories.notification import (
     AlertEventRepository,
@@ -47,12 +51,6 @@ from app.repositories.work import (
 )
 from app.services.productivity.day_cache import ProductivityDayRepository
 from app.services.productivity.summaries import DailySummaryRepository
-
-from app.repositories.dialync import (
-    DialyncCallRepository,
-    DialyncConnectionRepository,
-)
-
 
 # Every repository registered here gets its indexes created at startup.
 ALL_REPOSITORIES: tuple[type[BaseRepository], ...] = (  # type: ignore[type-arg]
@@ -111,6 +109,8 @@ __all__ = [
     "CompanyRepository",
     "DepartmentRepository",
     "DeviceRepository",
+    "DialyncCallRepository",
+    "DialyncConnectionRepository",
     "EmailVerificationTokenRepository",
     "EmployeeRepository",
     "GlobalRepository",
@@ -126,6 +126,4 @@ __all__ = [
     "TenantRepository",
     "UserRepository",
     "WorkSessionRepository",
-    "DialyncCallRepository",
-    "DialyncConnectionRepository",
 ]
