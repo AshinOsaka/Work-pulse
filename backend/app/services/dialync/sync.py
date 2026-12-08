@@ -254,6 +254,10 @@ class DialyncSync:
                 "last_sync_at": utcnow(),
                 "last_error": None,
                 "unmatched_agents": match.unmatched,
+                "matched_agents": [
+                    {"agent_id": agent_id, "employee_id": employee_id, "employee_code": match.codes.get(agent_id)}
+                    for agent_id, employee_id in match.employee_ids.items()
+                ],
             },
         )
         return True
