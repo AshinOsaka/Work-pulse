@@ -25,7 +25,7 @@ from app.repositories.auth_tokens import (
     RefreshTokenRepository,
 )
 from app.repositories.company import CompanyRepository
-from app.repositories.dialync import DialyncConnectionRepository
+from app.repositories.dialync import DialyncCallRepository, DialyncConnectionRepository
 from app.repositories.live import LiveSessionEventRepository, LiveSessionRepository
 from app.repositories.notification import NotificationPreferencesRepository, NotificationRepository
 from app.repositories.organization import (
@@ -65,6 +65,7 @@ from app.services.auth_service import AuthService
 from app.services.context import RequestMeta
 from app.services.device_service import DeviceService
 from app.services.device_watch import DeviceWatchService
+from app.services.dialync.calls import DialyncCallService
 from app.services.dialync.service import DialyncService
 from app.services.email_service import EmailSender, EmailService
 from app.services.employee_service import EmployeeService
@@ -175,6 +176,19 @@ def get_scope_service(db: DbDep) -> AccessScopeService:
 
 
 ScopeServiceDep = Annotated[AccessScopeService, Depends(on_event_loop(get_scope_service))]
+
+
+def get_dialync_call_service(db: DbDep, scopes: ScopeServiceDep) -> DialyncCallService:
+    return DialyncCallService(
+        calls=DialyncCallRepository(db),
+        connections=DialyncConnectionRepository(db),
+        employees=EmployeeRepository(db),
+        companies=CompanyRepository(db),
+        scopes=scopes,
+    )
+
+
+DialyncCallServiceDep = Annotated[DialyncCallService, Depends(on_event_loop(get_dialync_call_service))]
 
 
 def get_employee_service(
