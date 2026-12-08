@@ -1,15 +1,23 @@
-from typing import Any
+from datetime import date
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.api.deps import DialyncServiceDep
+from app.api.deps import DialyncCallServiceDep, DialyncServiceDep
 from app.auth.dependencies import CurrentPrincipal, require_permissions
 from app.auth.permissions import Permission
+from app.schemas.common import ObjectIdStr, Page
 from app.schemas.dialync import (
+    DialyncCallOut,
+    DialyncCallSummaryOut,
     DialyncConnectIn,
     DialyncConnectionOut,
+    DialyncEmployeeStateOut,
 )
 from app.services.dialync.client import DialyncAPIError
+
+#: A call type or outcome as Dialync sends it (lower case, e.g. incoming, outgoing, missed, unanswered).
+_CALL_VALUE = r"^[a-z0-9_-]{1,32}$"
 
 router = APIRouter(
     prefix="/integrations/dialync",
@@ -62,3 +70,61 @@ async def disconnect_dialync(
 ) -> dict[str, Any]:
     await service.disconnect(principal.company_id)
     return await service.status(principal.company_id)
+
+
+# --- Synced calls: scoped like every employee read (admins: workspace; managers and leads: their people;
+# employees: themselves). Only calls matched to an employee are returned.
+
+
+@router.get(
+    "/calls",
+    response_model=Page[DialyncCallOut],
+    summary="Synced Dialync calls of employees in scope (newest first)",
+)
+async def list_dialync_calls(
+    principal: CurrentPrincipal,
+    service: DialyncCallServiceDep,
+    employee_id: Annotated[ObjectIdStr | None, Query()] = None,
+    date_from: Annotated[date | None, Query(description="Inclusive, workspace timezone")] = None,
+    date_to: Annotated[date | None, Query(description="Inclusive, workspace timezone")] = None,
+    call_type: Annotated[str | None, Query(pattern=_CALL_VALUE)] = None,
+    outcome: Annotated[str | None, Query(pattern=_CALL_VALUE)] = None,
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 25,
+) -> Page[DialyncCallOut]:
+    return await service.list_calls(
+        principal,
+        employee_id=employee_id,
+        date_from=date_from,
+        date_to=date_to,
+        call_type=call_type,
+        outcome=outcome,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/calls/summary",
+    response_model=DialyncCallSummaryOut,
+    summary="Calls per employee and day: count, talk time, inbound, outbound, missed",
+)
+async def dialync_call_summary(
+    principal: CurrentPrincipal,
+    service: DialyncCallServiceDep,
+    date_from: Annotated[date, Query(description="Inclusive, workspace timezone")],
+    date_to: Annotated[date, Query(description="Inclusive, workspace timezone")],
+    employee_id: Annotated[ObjectIdStr | None, Query()] = None,
+) -> DialyncCallSummaryOut:
+    return await service.summary(principal, employee_id=employee_id, date_from=date_from, date_to=date_to)
+
+
+@router.get(
+    "/employees/{employee_id}",
+    response_model=DialyncEmployeeStateOut,
+    summary="An employee's Dialync state: no_code, connected or not_connected",
+)
+async def dialync_employee_state(
+    employee_id: str, principal: CurrentPrincipal, service: DialyncCallServiceDep
+) -> DialyncEmployeeStateOut:
+    return await service.employee_state(principal, employee_id)
