@@ -7,6 +7,20 @@ from pydantic import Field
 
 from app.models.base import PyObjectId, TenantModel
 
+# Call types as Dialync sends them (its `type`: the phone's call direction, trimmed and lower-cased). Its `outcome`
+# is the type, except "unanswered" for an outgoing call with no talk time. These follow Dialync's own rules.
+INBOUND_CALL_TYPE = "incoming"
+OUTBOUND_CALL_TYPE = "outgoing"
+#: What counts as a missed call in Dialync's reports.
+MISSED_CALL_TYPES = ("missed", "rejected")
+#: Calls that never have talk time: the duration Dialync stores for them is ring time.
+NO_TALK_CALL_TYPES = ("missed", "rejected", "blocked")
+
+
+def talk_seconds(call_type: str, duration_seconds: int) -> int:
+    """A call's talk time: 0 for missed, rejected and blocked calls, otherwise its duration."""
+    return 0 if call_type in NO_TALK_CALL_TYPES else max(duration_seconds, 0)
+
 
 class DialyncConnection(TenantModel):
     """A workspace's link to its Dialync account (one per company). The API key is stored encrypted only."""
@@ -21,6 +35,8 @@ class DialyncConnection(TenantModel):
     last_error: str | None = None
     #: Active Dialync agents that matched no employee: {agent_id, name, employee_code, reason}.
     unmatched_agents: list[dict[str, Any]] = Field(default_factory=list)
+    #: Dialync agents matched to an employee by the last complete sync: {agent_id, employee_id, employee_code}.
+    matched_agents: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class DialyncCall(TenantModel):
