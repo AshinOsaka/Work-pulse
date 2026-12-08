@@ -1,14 +1,23 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from bson import ObjectId
-from pymongo import IndexModel, UpdateOne
+from pymongo import DESCENDING, IndexModel, UpdateOne
 from pymongo.errors import BulkWriteError
 
-from app.models.dialync import DialyncCall, DialyncConnection
-from app.repositories.base import TenantRepository
+from app.models.dialync import (
+    INBOUND_CALL_TYPE,
+    MISSED_CALL_TYPES,
+    NO_TALK_CALL_TYPES,
+    OUTBOUND_CALL_TYPE,
+    DialyncCall,
+    DialyncConnection,
+)
+from app.repositories.base import Document, TenantRepository
 from app.utils.time import utcnow
 
 _DUPLICATE_KEY = 11000
@@ -29,6 +38,37 @@ _SYNCED_FIELDS = (
     "is_group",
     "remote_number_masked",
 )
+
+
+@dataclass(frozen=True, slots=True)
+class DialyncCallFilter:
+    """Which stored calls a read covers. Only calls matched to an employee are ever read: a call whose agent
+    matched nobody (`employee_id` null) belongs to no one a viewer may see."""
+
+    #: The employees whose calls to read; None means every matched call in the workspace.
+    employee_ids: Sequence[ObjectId] | None
+    start: datetime | None = None  # inclusive
+    end: datetime | None = None  # exclusive
+    call_type: str | None = None
+    outcome: str | None = None
+
+    def to_query(self) -> Document:
+        if self.employee_ids is None:
+            query: Document = {"employee_id": {"$ne": None}}
+        else:
+            query = {"employee_id": {"$in": [i for i in self.employee_ids if i is not None]}}
+        started: Document = {}
+        if self.start is not None:
+            started["$gte"] = self.start
+        if self.end is not None:
+            started["$lt"] = self.end
+        if started:
+            query["started_at"] = started
+        if self.call_type is not None:
+            query["call_type"] = self.call_type
+        if self.outcome is not None:
+            query["outcome"] = self.outcome
+        return query
 
 
 class DialyncConnectionRepository(TenantRepository[DialyncConnection]):
@@ -68,6 +108,17 @@ class DialyncCallRepository(TenantRepository[DialyncCall]):
             [("company_id", 1), ("dialync_agent_id", 1)],
             name="company_dialync_agent",
         ),
+        # Call pages are newest first with an `_id` tie-break. These two indexes hold that whole order, so a page is
+        # read straight off an index instead of sorting every matching call: the workspace-wide list (admins) and
+        # one or more employees' calls (everyone else; several employees are merged in order).
+        IndexModel(
+            [("company_id", 1), ("started_at", -1), ("_id", -1)],
+            name="company_call_recent",
+        ),
+        IndexModel(
+            [("company_id", 1), ("employee_id", 1), ("started_at", -1), ("_id", -1)],
+            name="company_employee_call_page",
+        ),
     )
 
     async def upsert_many(self, company_id: ObjectId, calls: Sequence[Mapping[str, Any]]) -> None:
@@ -100,6 +151,54 @@ class DialyncCallRepository(TenantRepository[DialyncCall]):
             if not errors or any(error.get("code") != _DUPLICATE_KEY for error in errors):
                 raise
             await self._collection.bulk_write(operations, ordered=False)
+
+    async def page(self, company_id: ObjectId, flt: DialyncCallFilter, *, skip: int, limit: int) -> list[DialyncCall]:
+        """One page of matched calls, newest first. The `_id` tie-break keeps the order stable across pages when
+        calls share a start time."""
+        return await self._find_many(
+            self._scoped(company_id, flt.to_query()),
+            sort=[("started_at", DESCENDING), ("_id", DESCENDING)],
+            skip=skip,
+            limit=limit,
+        )
+
+    async def count_matching(self, company_id: ObjectId, flt: DialyncCallFilter) -> int:
+        """How many calls `page` pages through."""
+        return await self.count(company_id, flt.to_query())
+
+    async def daily_totals(self, company_id: ObjectId, flt: DialyncCallFilter, timezone: str) -> list[Document]:
+        """Per employee and local day (in `timezone`): call count, talk time and inbound / outbound / missed
+        counts. Talk time leaves out the ring time stored on missed, rejected and blocked calls."""
+        pipeline: list[Document] = [
+            {"$match": self._scoped(company_id, flt.to_query())},
+            {
+                "$group": {
+                    "_id": {
+                        "employee_id": "$employee_id",
+                        "day": {
+                            "$dateToString": {"format": "%Y-%m-%d", "date": "$started_at", "timezone": timezone}
+                        },
+                    },
+                    "call_count": {"$sum": 1},
+                    "talk_seconds": {
+                        "$sum": {
+                            "$cond": [
+                                {"$in": ["$call_type", list(NO_TALK_CALL_TYPES)]},
+                                0,
+                                {"$max": [{"$ifNull": ["$duration_seconds", 0]}, 0]},
+                            ]
+                        }
+                    },
+                    "inbound_count": {"$sum": {"$cond": [{"$eq": ["$call_type", INBOUND_CALL_TYPE]}, 1, 0]}},
+                    "outbound_count": {"$sum": {"$cond": [{"$eq": ["$call_type", OUTBOUND_CALL_TYPE]}, 1, 0]}},
+                    "missed_count": {
+                        "$sum": {"$cond": [{"$in": ["$call_type", list(MISSED_CALL_TYPES)]}, 1, 0]}
+                    },
+                }
+            },
+        ]
+        cursor = await self._collection.aggregate(pipeline)
+        return [document async for document in cursor]
 
     async def attach_agent(
         self,
