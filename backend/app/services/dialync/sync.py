@@ -156,16 +156,6 @@ def call_document(item: Mapping[str, Any], match: AgentMatch) -> dict[str, Any] 
     }
 
 
-def _error_code(exc: DialyncAPIError) -> str:
-    if exc.status_code in (401, 403):
-        return "unauthorized"
-    if exc.status_code == 429:
-        return "rate_limited"
-    if exc.status_code is None or exc.status_code >= 500:
-        return "unavailable"
-    return "rejected"
-
-
 class DialyncSync:
     def __init__(
         self,
@@ -238,7 +228,7 @@ class DialyncSync:
                     complete = True
                     break
         except DialyncAPIError as exc:
-            await self._record_error(connection, _error_code(exc))
+            await self._record_error(connection, exc.code)
             return False
 
         if not complete:

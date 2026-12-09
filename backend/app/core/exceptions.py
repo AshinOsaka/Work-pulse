@@ -85,6 +85,14 @@ class TooManyRequestsError(AppError):
         self.headers = {"Retry-After": str(retry_after)}
 
 
+class BadGatewayError(AppError):
+    """A service this API depends on (e.g. Dialync) failed or answered unexpectedly."""
+
+    status_code = 502
+    default_code = "bad_gateway"
+    default_message = "A connected service could not be reached."
+
+
 class ServiceUnavailableError(AppError):
     status_code = 503
     default_code = "service_unavailable"

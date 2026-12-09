@@ -4,6 +4,7 @@ the connection. Dialync itself is replaced by an in-memory fake of its /integrat
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,7 +20,7 @@ from app.models.dialync import DialyncConnection
 from app.repositories.dialync import DialyncCallRepository, DialyncConnectionRepository
 from app.repositories.organization import EmployeeRepository
 from app.services.dialync import service as dialync_service
-from app.services.dialync.client import DialyncClient
+from app.services.dialync.client import DialyncAPIError, DialyncClient
 from app.services.dialync.sync import DialyncSync, call_document, mask_number, match_agents
 from tests.conftest import register
 from tests.org_helpers import Workspace, auth
@@ -60,9 +61,15 @@ class FakeDialync:
         self.calls = calls
         self.requests: list[httpx.Request] = []
         self.fail_with: int | None = None
+        self.not_json = False  # answers like a web page: DIALYNC_API_URL isn't Dialync's API
+        self.unreachable = False
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.unreachable:
+            raise httpx.ConnectError("connection refused", request=request)
+        if self.not_json:
+            return httpx.Response(200, text="<!doctype html><title>Not Dialync</title>")
         if self.fail_with is not None:
             return httpx.Response(self.fail_with, json={"detail": "error"})
         if request.headers.get("X-API-Key") != API_KEY:
@@ -179,6 +186,52 @@ def test_the_api_key_is_sealed_to_its_workspace() -> None:
         decrypt_dialync_api_key(settings, mine, "not-base64!")
 
 
+def test_the_client_sends_its_key_to_dialyncs_integration_api() -> None:
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=[])
+
+    # DIALYNC_API_URL is Dialync's origin (its API lives at /integrations/*); a trailing slash is harmless.
+    client = DialyncClient(f"{API_URL}/", API_KEY, transport=httpx.MockTransport(handle))
+    assert asyncio.run(client.list_agents()) == []
+    assert str(seen[0].url) == f"{API_URL}/integrations/agents"
+    assert seen[0].headers["X-API-Key"] == API_KEY
+    assert "authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize(
+    ("reply", "code"),
+    [
+        (httpx.Response(401, json={"detail": "Invalid or missing API key"}), "unauthorized"),
+        (httpx.Response(403, json={"detail": "This API key may not use this endpoint"}), "unauthorized"),
+        (httpx.Response(404, json={"detail": "Not Found"}), "not_found"),
+        (httpx.Response(429), "rate_limited"),
+        (httpx.Response(503, json={"detail": "Integration API is not enabled"}), "unavailable"),
+        (httpx.Response(422, json={"detail": "bad request"}), "rejected"),
+        (httpx.Response(200, text="<!doctype html><title>Some website</title>"), "invalid_response"),
+        (httpx.Response(200, json={"items": []}), "invalid_response"),  # agents must be a list
+    ],
+)
+def test_client_failures_have_short_codes(reply: httpx.Response, code: str) -> None:
+    client = DialyncClient(API_URL, API_KEY, transport=httpx.MockTransport(lambda request: reply))
+    with pytest.raises(DialyncAPIError) as raised:
+        asyncio.run(client.list_agents())
+    assert raised.value.code == code
+    assert API_KEY not in str(raised.value)
+
+
+def test_an_unreachable_dialync_is_unavailable() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    client = DialyncClient(API_URL, API_KEY, transport=httpx.MockTransport(refuse))
+    with pytest.raises(DialyncAPIError) as raised:
+        asyncio.run(client.list_agents())
+    assert raised.value.code == "unavailable"
+
+
 def test_production_needs_an_https_dialync_url() -> None:
     with pytest.raises(ValidationError, match="DIALYNC_API_URL"):
         Settings(**(SAFE_PRODUCTION | {"dialync_api_url": "http://dialync.internal"}), _env_file=None)
@@ -289,6 +342,13 @@ def test_sync_failures_are_recorded_as_short_codes(
     fake.fail_with = 503
     assert client.portal.call(sync.sync_company, connection) is False  # type: ignore[union-attr]
     assert last_error() == "unavailable"
+    fake.fail_with = 404  # e.g. DIALYNC_API_URL with a path
+    assert client.portal.call(sync.sync_company, connection) is False  # type: ignore[union-attr]
+    assert last_error() == "not_found"
+    fake.fail_with, fake.not_json = None, True  # a web page, not Dialync's API: not an internal error
+    assert client.portal.call(sync.sync_company, connection) is False  # type: ignore[union-attr]
+    assert last_error() == "invalid_response"
+    fake.not_json = False
 
     # A key sealed for another workspace is unusable here.
     repository = DialyncConnectionRepository(_db(client))
@@ -315,22 +375,36 @@ def test_deleting_an_employee_deletes_their_calls(
 # --- Connection API --------------------------------------------------------------------------------------------------
 
 
-def test_only_admins_manage_the_connection_and_the_key_is_never_returned(
-    ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    member = ws.member("Eve Employee")
-    assert ws.get("/integrations/dialync", token=member.token).status_code == 403
-    assert ws.get("/integrations/dialync").json()["connected"] is False
-    assert ws.put("/integrations/dialync", {"api_key": API_KEY}).status_code == 400  # no DIALYNC_API_URL here
-
-    fake = FakeDialync(agents=[], calls=[])
+def _serve_dialync(fake: FakeDialync, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the server a Dialync address, answered by `fake`."""
     monkeypatch.setattr(settings, "dialync_api_url", API_URL)
     monkeypatch.setattr(
         dialync_service,
         "DialyncClient",
         lambda **kwargs: DialyncClient(**kwargs, transport=httpx.MockTransport(fake.handle)),
     )
-    assert ws.put("/integrations/dialync", {"api_key": "wrong-key-000000"}).status_code == 502
+
+
+def _error(response: httpx.Response) -> tuple[int, str]:
+    assert API_KEY not in response.text
+    return response.status_code, response.json()["error"]["code"]
+
+
+def test_only_admins_manage_the_connection_and_the_key_is_never_returned(
+    ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    member = ws.member("Eve Employee")
+    assert ws.get("/integrations/dialync", token=member.token).status_code == 403
+    status = ws.get("/integrations/dialync").json()
+    assert (status["available"], status["connected"]) == (False, False)  # no DIALYNC_API_URL here
+    assert _error(ws.put("/integrations/dialync", {"api_key": API_KEY})) == (400, "dialync_not_configured")
+
+    fake = FakeDialync(agents=[], calls=[])
+    _serve_dialync(fake, settings, monkeypatch)
+    status = ws.get("/integrations/dialync").json()
+    assert (status["available"], status["connected"]) == (True, False)
+    assert _error(ws.put("/integrations/dialync", {"api_key": "   "})) == (400, "dialync_key_required")
+    assert _error(ws.put("/integrations/dialync", {"api_key": "wrong-key-000000"})) == (400, "dialync_key_rejected")
     assert sync_db["dialync_connections"].count_documents({"company_id": _company_id(ws)}) == 0
     assert ws.put("/integrations/dialync", {"api_key": API_KEY}, token=member.token).status_code == 403
 
@@ -344,3 +418,31 @@ def test_only_admins_manage_the_connection_and_the_key_is_never_returned(
 
     assert ws.delete("/integrations/dialync").json()["connected"] is False
     assert sync_db["dialync_connections"].count_documents({"company_id": _company_id(ws)}) == 0
+
+
+def test_connecting_says_why_dialync_could_not_be_used(
+    ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeDialync(agents=[], calls=[])
+    _serve_dialync(fake, settings, monkeypatch)
+
+    def connect() -> tuple[int, str]:
+        return _error(ws.put("/integrations/dialync", {"api_key": API_KEY}))
+
+    fake.fail_with = 503  # Dialync down, or no integration key set on Dialync
+    assert connect() == (502, "dialync_unavailable")
+    fake.fail_with = 404  # DIALYNC_API_URL with a path, or another service
+    assert connect() == (502, "dialync_not_found")
+    fake.fail_with = 429
+    assert connect() == (502, "dialync_rate_limited")
+    fake.fail_with, fake.not_json = None, True
+    assert connect() == (502, "dialync_invalid_response")
+    fake.not_json, fake.unreachable = False, True
+    assert connect() == (502, "dialync_unavailable")
+    assert sync_db["dialync_connections"].count_documents({"company_id": _company_id(ws)}) == 0
+
+    fake.unreachable = False
+    connected = ws.put("/integrations/dialync", {"api_key": API_KEY})
+    assert connected.status_code == 200, connected.text
+    body = connected.json()
+    assert (body["available"], body["connected"], body["enabled"], body["last_error"]) == (True, True, True, None)

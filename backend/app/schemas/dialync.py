@@ -12,6 +12,8 @@ class DialyncConnectIn(BaseModel):
 
 
 class DialyncConnectionOut(BaseModel):
+    #: The server has a Dialync address (DIALYNC_API_URL). False: nobody can connect and no sync runs.
+    available: bool
     connected: bool
     enabled: bool
     api_key_hint: str | None = None

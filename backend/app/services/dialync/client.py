@@ -5,10 +5,27 @@ from uuid import UUID
 
 import httpx
 
+#: Short reasons a Dialync request failed. Safe to store and show: never a response body, never the key.
+INVALID_RESPONSE = "invalid_response"
+
+
+def _reason(status_code: int | None) -> str:
+    if status_code in (401, 403):
+        return "unauthorized"
+    if status_code == 404:
+        return "not_found"  # usually DIALYNC_API_URL with a path, or an address that isn't Dialync's API
+    if status_code == 429:
+        return "rate_limited"
+    if status_code is None or status_code >= 500:
+        return "unavailable"
+    return "rejected"
+
 
 class DialyncAPIError(Exception):
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None, code: str | None = None):
         self.status_code = status_code
+        #: unauthorized, not_found, rate_limited, unavailable, rejected or invalid_response.
+        self.code = code or _reason(status_code)
         super().__init__(message)
 
 
@@ -35,7 +52,6 @@ class DialyncClient:
             ) as client:
                 response = await client.get(path, params=params)
                 response.raise_for_status()
-                return response.json()
 
         except httpx.HTTPStatusError as exc:
             raise DialyncAPIError(
@@ -47,10 +63,17 @@ class DialyncClient:
                 "Unable to connect to Dialync."
             ) from exc
 
+        try:
+            return response.json()
+        except ValueError as exc:  # a success page that isn't JSON: the address isn't Dialync's API
+            raise DialyncAPIError(
+                "Dialync's reply wasn't JSON.", response.status_code, INVALID_RESPONSE
+            ) from exc
+
     async def list_agents(self) -> list[dict[str, Any]]:
         result = await self._get("/integrations/agents")
         if not isinstance(result, list):
-            raise DialyncAPIError("Invalid agents response from Dialync.")
+            raise DialyncAPIError("Invalid agents response from Dialync.", code=INVALID_RESPONSE)
         return result
 
     async def list_calls(
@@ -71,7 +94,7 @@ class DialyncClient:
         )
 
         if not isinstance(result, dict) or not isinstance(result.get("items"), list):
-            raise DialyncAPIError("Invalid calls response from Dialync.")
+            raise DialyncAPIError("Invalid calls response from Dialync.", code=INVALID_RESPONSE)
 
         return result
 
@@ -79,6 +102,6 @@ class DialyncClient:
         result = await self._get(f"/integrations/calls/{call_id}")
 
         if not isinstance(result, dict):
-            raise DialyncAPIError("Invalid call response from Dialync.")
+            raise DialyncAPIError("Invalid call response from Dialync.", code=INVALID_RESPONSE)
 
         return result

@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import DialyncCallServiceDep, DialyncServiceDep
 from app.auth.dependencies import CurrentPrincipal, require_permissions
@@ -14,7 +14,6 @@ from app.schemas.dialync import (
     DialyncConnectionOut,
     DialyncEmployeeStateOut,
 )
-from app.services.dialync.client import DialyncAPIError
 
 #: A call type or outcome as Dialync sends it (lower case, e.g. incoming, outgoing, missed, unanswered).
 _CALL_VALUE = r"^[a-z0-9_-]{1,32}$"
@@ -47,16 +46,10 @@ async def connect_dialync(
     principal: CurrentPrincipal,
     service: DialyncServiceDep,
 ) -> dict[str, Any]:
-    try:
-        await service.connect(principal.company_id, payload.api_key)
-        return await service.status(principal.company_id)
-    except DialyncAPIError as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not connect to Dialync. Check the API key and service.",
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Errors say why: dialync_key_required / dialync_not_configured / dialync_key_rejected (400), or
+    # dialync_unavailable / dialync_not_found / dialync_invalid_response / dialync_rate_limited (502).
+    await service.connect(principal.company_id, payload.api_key)
+    return await service.status(principal.company_id)
 
 
 @router.delete(
