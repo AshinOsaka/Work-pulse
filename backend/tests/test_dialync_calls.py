@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from bson import ObjectId
 from fastapi.testclient import TestClient
 
@@ -18,7 +19,7 @@ from app.models.dialync import DialyncCall
 from app.repositories.dialync import DialyncCallFilter
 from tests.conftest import CapturingEmailSender, register
 from tests.org_helpers import Actor, Workspace, auth
-from tests.test_dialync import FakeDialync, _agent, _call, _connect, _reload, _sync
+from tests.test_dialync import FakeDialync, _agent, _call, _reload, _sync, _sync_state, configure
 
 CALLS = "/integrations/dialync/calls"
 SUMMARY = "/integrations/dialync/calls/summary"
@@ -418,8 +419,8 @@ def test_other_workspaces_calls_are_never_counted_or_shown(
 # --- Employee Dialync state ---------------------------------------------------------------------------------------
 
 
-def test_states_follow_the_last_sync_not_the_workspace_switch(
-    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+def test_states_follow_the_last_sync_not_the_configuration_alone(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     company = company_id_of(ws)
     ann = ws.employee("Ann Agent", employee_code="AG-001")["id"]
@@ -427,45 +428,47 @@ def test_states_follow_the_last_sync_not_the_workspace_switch(
     cid = ws.employee("Cid Codeless")["id"]
     sync_db["employees"].update_one({"_id": ObjectId(cid)}, {"$set": {"employee_code": None}})  # legacy, no code
 
-    # No connection yet: nobody is connected.
+    # Not configured: nobody is connected.
     assert [state(ws, e) for e in (ann, bob, cid)] == ["not_connected", "not_connected", "no_code"]
 
-    # Connected but not synced yet: still nobody. The switch alone proves nothing.
-    connection = _connect(client, settings, company)
+    # Configured on the server but not synced yet: still nobody. The configuration alone proves nothing.
+    configure(settings, monkeypatch, company)
+    connection = _sync_state(client, company)
     assert [state(ws, e) for e in (ann, bob, cid)] == ["not_connected", "not_connected", "no_code"]
 
     fake = FakeDialync(agents=[_agent("a1", "ag-001"), _agent("a2", None)], calls=[_call("c1", "a1")])
-    assert client.portal.call(_sync(client, settings, fake).sync_company, connection) is True  # type: ignore[union-attr]
+    assert client.portal.call(_sync(client, settings, fake, company).sync_company, connection) is True  # type: ignore[union-attr]
     assert [state(ws, e) for e in (ann, bob, cid)] == ["connected", "not_connected", "no_code"]
     body = ws.get(f"/integrations/dialync/employees/{ann}").json()
     assert (body["employee_id"], body["last_sync_at"] is not None) == (ann, True)
 
-    # Turning the integration off disconnects everyone, without touching their call history.
-    sync_db["dialync_connections"].update_one({"_id": connection.id}, {"$set": {"enabled": False}})
+    # Removing the configuration (or pointing it at another workspace) disconnects everyone here, without
+    # touching their call history.
+    monkeypatch.setattr(settings, "dialync_api_key", None)
     assert state(ws, ann) == "not_connected"
     assert calls(ws, employee_id=ann)["total"] == 1
-    sync_db["dialync_connections"].update_one({"_id": connection.id}, {"$set": {"enabled": True}})
+    configure(settings, monkeypatch, ObjectId())
+    assert state(ws, ann) == "not_connected"
+    configure(settings, monkeypatch, company)
     assert state(ws, ann) == "connected"
 
     # A new code isn't connected until a sync matches it.
     sync_db["employees"].update_one({"_id": ObjectId(ann)}, {"$set": {"employee_code": "AG-009"}})
     assert state(ws, ann) == "not_connected"
-
-    # Disconnecting removes the connection: nobody is connected.
     sync_db["employees"].update_one({"_id": ObjectId(ann)}, {"$set": {"employee_code": "AG-001"}})
     assert state(ws, ann) == "connected"
-    assert ws.delete("/integrations/dialync").status_code == 200
-    assert state(ws, ann) == "not_connected"
 
 
 def test_legacy_lower_case_codes_still_connect(
-    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     person = ws.employee("Lena Legacy", employee_code="AG-100")["id"]
     sync_db["employees"].update_one({"_id": ObjectId(person)}, {"$set": {"employee_code": "ag-100"}})
-    connection = _connect(client, settings, company_id_of(ws))
+    company = company_id_of(ws)
+    configure(settings, monkeypatch, company)
+    connection = _sync_state(client, company)
     fake = FakeDialync(agents=[_agent("a1", "AG-100")], calls=[])
-    client.portal.call(_sync(client, settings, fake).sync_company, connection)  # type: ignore[union-attr]
+    client.portal.call(_sync(client, settings, fake, company).sync_company, connection)  # type: ignore[union-attr]
 
     assert state(ws, person) == "connected"
     saved = _reload(client, connection)

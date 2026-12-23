@@ -2,23 +2,24 @@
 from datetime import date, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.schemas.common import APIModel
 
 
-class DialyncConnectIn(BaseModel):
-    api_key: str = Field(min_length=1, max_length=512)
-
-
 class DialyncConnectionOut(BaseModel):
-    #: The server has a Dialync address (DIALYNC_API_URL). False: nobody can connect and no sync runs.
-    available: bool
+    """Read-only status of the workspace's Dialync integration. Never includes the API key or any part of it."""
+
+    #: The server's integration (DIALYNC_API_URL, DIALYNC_API_KEY, DIALYNC_COMPANY_ID) is set up for this workspace.
+    configured: bool
+    #: Configured, and the last sync succeeded.
     connected: bool
-    enabled: bool
-    api_key_hint: str | None = None
+    #: When the last successful sync finished.
     last_sync_at: datetime | None = None
+    #: Short code of the last sync failure (unauthorized, unavailable, ...); None after a successful sync.
     last_error: str | None = None
+    #: This workspace's id: the value of DIALYNC_COMPANY_ID that configures the integration for it.
+    workspace_id: str
 
 
 class DialyncCallOut(APIModel):

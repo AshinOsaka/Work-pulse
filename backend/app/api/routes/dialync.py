@@ -10,7 +10,6 @@ from app.schemas.common import ObjectIdStr, Page
 from app.schemas.dialync import (
     DialyncCallOut,
     DialyncCallSummaryOut,
-    DialyncConnectIn,
     DialyncConnectionOut,
     DialyncEmployeeStateOut,
 )
@@ -28,40 +27,12 @@ router = APIRouter(
     "",
     response_model=DialyncConnectionOut,
     dependencies=[Depends(require_permissions(Permission.POLICY_MANAGE))],
+    summary="The workspace's Dialync integration status (read-only: it is configured on the server)",
 )
 async def connection_status(
     principal: CurrentPrincipal,
     service: DialyncServiceDep,
 ) -> dict[str, Any]:
-    return await service.status(principal.company_id)
-
-
-@router.put(
-    "",
-    response_model=DialyncConnectionOut,
-    dependencies=[Depends(require_permissions(Permission.POLICY_MANAGE))],
-)
-async def connect_dialync(
-    payload: DialyncConnectIn,
-    principal: CurrentPrincipal,
-    service: DialyncServiceDep,
-) -> dict[str, Any]:
-    # Errors say why: dialync_key_required / dialync_not_configured / dialync_key_rejected (400), or
-    # dialync_unavailable / dialync_not_found / dialync_invalid_response / dialync_rate_limited (502).
-    await service.connect(principal.company_id, payload.api_key)
-    return await service.status(principal.company_id)
-
-
-@router.delete(
-    "",
-    response_model=DialyncConnectionOut,
-    dependencies=[Depends(require_permissions(Permission.POLICY_MANAGE))],
-)
-async def disconnect_dialync(
-    principal: CurrentPrincipal,
-    service: DialyncServiceDep,
-) -> dict[str, Any]:
-    await service.disconnect(principal.company_id)
     return await service.status(principal.company_id)
 
 

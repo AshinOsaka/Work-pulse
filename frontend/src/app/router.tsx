@@ -58,6 +58,9 @@ const CustomerSystemsSettings = lazy(() =>
 const DesktopAgentSettings = lazy(() =>
   import('@/features/settings/settings-page').then((m) => ({ default: m.DesktopAgentSettings })),
 )
+const IntegrationsSettings = lazy(() =>
+  import('@/features/dialync/dialync-settings').then((m) => ({ default: m.IntegrationsSettings })),
+)
 const RolesPage = lazy(() => import('@/features/settings/roles-page'))
 const AccessPage = lazy(() => import('@/features/settings/access-page'))
 
@@ -161,6 +164,7 @@ export const router = createBrowserRouter([
                       { path: 'agent', element: <DesktopAgentSettings /> },
                       { path: 'customer-systems', element: <CustomerSystemsSettings /> },
                       { path: 'auto-reports', element: <AutoReportsSettings /> },
+                      { path: 'integrations', element: <IntegrationsSettings /> },
                       { path: 'appearance', element: <AppearanceSettings /> },
                       { path: 'privacy', element: <PrivacyPage /> },
                       { path: 'roles', element: <RolesPage /> },

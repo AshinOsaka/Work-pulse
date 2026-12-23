@@ -23,11 +23,9 @@ def talk_seconds(call_type: str, duration_seconds: int) -> int:
 
 
 class DialyncConnection(TenantModel):
-    """A workspace's link to its Dialync account (one per company). The API key is stored encrypted only."""
+    """The sync state of the workspace the Dialync integration is configured for (one per company). Holds no
+    credentials: the API key comes only from the server's environment (DIALYNC_API_KEY)."""
 
-    enabled: bool = False
-    api_key_sealed: str
-    api_key_hint: str
     #: When the last complete sync started; the next one re-reads from a few days before it.
     calls_synced_until: datetime | None = None
     last_sync_at: datetime | None = None

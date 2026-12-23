@@ -1,8 +1,10 @@
-"""Dialync call sync: copies each connected workspace's calls from Dialync into `dialync_calls`.
+"""Dialync call sync: copies the configured workspace's calls from Dialync into `dialync_calls`.
 
-Runs in the background jobs under the cluster-wide "dialync-sync" lease (see `BackgroundJobs`). For each enabled
-connection: decrypt its API key, match Dialync agents to employees by `employee_code`, then fetch the calls of the
-last few days (Dialync filters by India-time date, newest first) page by page and upsert them. Re-reading overlapping
+Runs in the background jobs under the cluster-wide "dialync-sync" lease (see `BackgroundJobs`). The integration is
+configured in the server's environment only (see `app.services.dialync.config`): DIALYNC_API_KEY is sent to
+DIALYNC_API_URL, and the calls go to the one workspace named by DIALYNC_COMPANY_ID, never to any other. Each run
+matches Dialync agents to that workspace's employees by `employee_code`, then fetches the calls of the last few days
+(Dialync filters by India-time date, newest first) page by page and upserts them. Re-reading overlapping
 days is harmless: calls are unique per (company_id, dialync_call_id), so a re-sync only refreshes them.
 
 Matching never guesses: an agent whose code is missing, malformed, unknown or shared by several employees (legacy
@@ -23,12 +25,13 @@ from zoneinfo import ZoneInfo
 from bson import ObjectId
 
 from app.core.config import Settings
-from app.core.keys import decrypt_dialync_api_key
 from app.models.dialync import DialyncConnection
+from app.repositories.company import CompanyRepository
 from app.repositories.dialync import DialyncCallRepository, DialyncConnectionRepository
 from app.repositories.organization import EmployeeRepository
 from app.schemas.common import EMPLOYEE_CODE_MAX_LENGTH, EMPLOYEE_CODE_PATTERN
 from app.services.dialync.client import DialyncAPIError, DialyncClient
+from app.services.dialync.config import DialyncConfig, dialync_config
 from app.utils.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -163,28 +166,41 @@ class DialyncSync:
         connection_repository: DialyncConnectionRepository,
         call_repository: DialyncCallRepository,
         employee_repository: EmployeeRepository,
+        company_repository: CompanyRepository,
         settings: Settings,
         client_factory: ClientFactory = DialyncClient,
     ) -> None:
         self._connections = connection_repository
         self._calls = call_repository
         self._employees = employee_repository
+        self._companies = company_repository
         self._settings = settings
         self._client_factory = client_factory
+        self._stored_keys_removed = False
 
-    async def sync_all(self) -> int:
-        """Sync every enabled workspace; one failing workspace never stops the others. Returns how many synced."""
-        if not self._settings.dialync_api_url:
-            return 0
-        synced = 0
-        for connection in await self._connections.enabled():
-            try:
-                if await self.sync_company(connection):
-                    synced += 1
-            except Exception:
-                logger.exception("Dialync sync failed for company %s", connection.company_id)
-                await self._record_error(connection, "internal_error")
-        return synced
+    async def sync_all(self) -> bool:
+        """Sync the workspace the integration is configured for. Returns whether a sync completed."""
+        if not self._stored_keys_removed:
+            # Keys stored per workspace by earlier releases are no longer used: don't keep secrets at rest.
+            removed = await self._connections.remove_stored_keys()
+            if removed:
+                logger.info("Removed %d stored Dialync API key(s); the key now comes from DIALYNC_API_KEY", removed)
+            self._stored_keys_removed = True
+
+        config = dialync_config(self._settings)
+        if config is None:
+            return False
+        if await self._companies.get_by_id(config.company_id) is None:
+            logger.warning("DIALYNC_COMPANY_ID names no workspace on this server; Dialync sync skipped")
+            return False
+
+        connection = await self._connections.for_company(config.company_id)
+        try:
+            return await self.sync_company(connection)
+        except Exception:
+            logger.exception("Dialync sync failed for company %s", connection.company_id)
+            await self._record_error(connection, "internal_error")
+            return False
 
     def window(self, connection: DialyncConnection, now: datetime) -> tuple[date, date]:
         """India-time dates to fetch: a backfill on the first sync, else from a few days before the last one."""
@@ -198,17 +214,14 @@ class DialyncSync:
         return min(start, today), today
 
     async def sync_company(self, connection: DialyncConnection) -> bool:
+        """Sync one workspace's calls. Refuses (False, nothing fetched or stored) any workspace but the configured
+        one: the key reads one Dialync account, whose calls belong to that workspace only."""
         company_id = connection.company_id
-        started = utcnow()
-        try:
-            api_key = decrypt_dialync_api_key(self._settings, company_id, connection.api_key_sealed)
-        except ValueError:
-            await self._record_error(connection, "key_unreadable")  # an admin must enter the key again
+        config = dialync_config(self._settings)
+        if config is None or config.company_id != company_id:
             return False
-
-        client = self._client_factory(
-            self._settings.dialync_api_url, api_key, self._settings.dialync_request_timeout_seconds
-        )
+        started = utcnow()
+        client = self._client(config)
         try:
             agents = await client.list_agents()
             match = match_agents(agents, await self._employees.ids_by_code(company_id))
@@ -251,6 +264,11 @@ class DialyncSync:
             },
         )
         return True
+
+    def _client(self, config: DialyncConfig) -> DialyncClient:
+        return self._client_factory(
+            config.api_url, config.api_key.get_secret_value(), self._settings.dialync_request_timeout_seconds
+        )
 
     async def _record_error(self, connection: DialyncConnection, code: str) -> None:
         await self._connections.set_fields(connection.company_id, connection.id, {"last_error": code})

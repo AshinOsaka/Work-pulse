@@ -1576,3 +1576,77 @@ export interface TimeClaimPage {
   auto_minutes: number
   timezone: string
 }
+
+// ----------------------------------------------------------------------------- Dialync calls integration
+// Mirrors app/schemas/dialync.py. Dates are YYYY-MM-DD in the workspace timezone; times are ISO 8601 UTC.
+
+/** GET/PUT/DELETE /integrations/dialync (POLICY_MANAGE). The API key itself is never returned. */
+/** The workspace's Dialync status. Read-only: the integration is configured on the server, never in the app, and no
+ *  part of its key is ever sent to the browser. */
+export interface DialyncConnection {
+  /** The server's integration (DIALYNC_API_URL, DIALYNC_API_KEY, DIALYNC_COMPANY_ID) is set up for this workspace. */
+  configured: boolean
+  /** Configured, and the last sync succeeded. */
+  connected: boolean
+  /** When the last successful sync finished. */
+  last_sync_at: string | null
+  /** Why the last sync failed: unauthorized, not_found, invalid_response, unavailable, rate_limited, rejected,
+   *  incomplete or internal_error. Null after a successful sync, and when not configured. */
+  last_error: string | null
+  /** This workspace's id: what DIALYNC_COMPANY_ID is set to, to configure the integration for it. */
+  workspace_id: string
+}
+
+/** A synced call of an employee. The customer's number is masked to its last four digits. */
+export interface DialyncCall {
+  id: string
+  dialync_call_id: string
+  employee_id: string
+  employee_name: string | null
+  agent_name: string | null
+  /** Dialync's call type: incoming, outgoing, missed, rejected, blocked, unknown (or what the phone reported). */
+  call_type: string
+  /** The call type, except "unanswered" for an outgoing call with no talk time. */
+  outcome: string
+  started_at: string | null
+  duration_seconds: number
+  /** 0 for missed, rejected and blocked calls (their duration is ring time), otherwise the duration. */
+  talk_seconds: number
+  has_recording: boolean
+  channel: string
+  contact_name: string | null
+  is_group: boolean | null
+  remote_number_masked: string | null
+}
+
+export interface DialyncCallDay {
+  employee_id: string
+  employee_name: string | null
+  day: string
+  call_count: number
+  talk_seconds: number
+  inbound_count: number
+  outbound_count: number
+  /** Missed or rejected calls. */
+  missed_count: number
+}
+
+export interface DialyncCallSummary {
+  date_from: string
+  date_to: string
+  /** The workspace timezone the days are cut in. */
+  timezone: string
+  /** One row per employee and day that had calls; newest day first. */
+  rows: DialyncCallDay[]
+}
+
+/** no_code: the employee has no employee code. connected: the integration is on and the last sync matched a Dialync
+ *  agent to this employee by their current code. not_connected: otherwise. */
+export type DialyncEmployeeStateValue = 'no_code' | 'connected' | 'not_connected'
+
+export interface DialyncEmployeeState {
+  employee_id: string
+  state: DialyncEmployeeStateValue
+  /** The workspace connection's last successful sync (null when not connected or never synced). */
+  last_sync_at: string | null
+}

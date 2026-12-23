@@ -178,13 +178,14 @@ def get_scope_service(db: DbDep) -> AccessScopeService:
 ScopeServiceDep = Annotated[AccessScopeService, Depends(on_event_loop(get_scope_service))]
 
 
-def get_dialync_call_service(db: DbDep, scopes: ScopeServiceDep) -> DialyncCallService:
+def get_dialync_call_service(db: DbDep, settings: SettingsDep, scopes: ScopeServiceDep) -> DialyncCallService:
     return DialyncCallService(
         calls=DialyncCallRepository(db),
         connections=DialyncConnectionRepository(db),
         employees=EmployeeRepository(db),
         companies=CompanyRepository(db),
         scopes=scopes,
+        settings=settings,
     )
 
 

@@ -16,6 +16,7 @@ from bson import ObjectId
 
 from app.auth.permissions import Permission
 from app.auth.principal import Principal
+from app.core.config import Settings
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.company import Company
 from app.models.dialync import DialyncCall, DialyncConnection, talk_seconds
@@ -32,6 +33,7 @@ from app.schemas.dialync import (
     DialyncEmployeeStateOut,
 )
 from app.services.access_scope import AccessScopeService
+from app.services.dialync.config import configured_for
 from app.services.helpers import parse_id
 
 #: Longest summary range, as for the activity reports.
@@ -48,12 +50,14 @@ class DialyncCallService:
         employees: EmployeeRepository,
         companies: CompanyRepository,
         scopes: AccessScopeService,
+        settings: Settings,
     ) -> None:
         self._calls = calls
         self._connections = connections
         self._employees = employees
         self._companies = companies
         self._scopes = scopes
+        self._settings = settings
 
     async def list_calls(
         self,
@@ -123,14 +127,16 @@ class DialyncCallService:
         return DialyncCallSummaryOut(date_from=date_from, date_to=date_to, timezone=company.timezone, rows=rows)
 
     async def employee_state(self, principal: Principal, employee_id: str) -> DialyncEmployeeStateOut:
-        """no_code, connected or not_connected. The integration being on doesn't make anyone connected: the
-        last sync must have matched a Dialync agent to this employee, by the code the employee has now."""
+        """no_code, connected or not_connected. The integration being configured for the workspace doesn't make
+        anyone connected: the last sync must have matched a Dialync agent to this employee, by the code the
+        employee has now. A workspace the server's integration isn't configured for has nobody connected."""
         employee = await self._employee_in_scope(principal, employee_id)
         connection = await self._connection(principal.company_id)
+        configured = configured_for(self._settings, principal.company_id)
         code = (employee.employee_code or "").strip().upper()
         if not code:
             state = DialyncEmployeeState.NO_CODE
-        elif connection is not None and connection.enabled and _matched(connection, employee.id, code):
+        elif connection is not None and configured and _matched(connection, employee.id, code):
             state = DialyncEmployeeState.CONNECTED
         else:
             state = DialyncEmployeeState.NOT_CONNECTED

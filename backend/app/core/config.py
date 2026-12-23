@@ -137,9 +137,16 @@ class Settings(BaseSettings):
     productivity_warm_seconds: float = Field(default=600, ge=1, le=86_400)
 
     # --- Dialync integration -----------------------------------------------
-    # Base URL of the Dialync API, set by the operator (never per workspace, so tenants can't point the server at
-    # internal addresses). Empty turns the integration off: no sync runs and workspaces can't connect.
+    # Configured by the operator only, never through the app. The integration runs when all three are set; anything
+    # missing leaves it off (no sync, the status page says "not configured") rather than stopping the server.
+    # Dialync's origin, e.g. https://dialync.example.com (its API lives at /integrations/*).
     dialync_api_url: str = ""
+    # Must equal WORKPULSE_INTEGRATION_API_KEY on the Dialync server. Sent only as the X-API-Key header to
+    # DIALYNC_API_URL: never stored, returned or logged.
+    dialync_api_key: SecretStr | None = None
+    # The one workspace whose employees these calls belong to (its id). One key reads one Dialync account, so it
+    # must never be synced into several workspaces: other workspaces stay unconnected.
+    dialync_company_id: str = ""
     dialync_request_timeout_seconds: float = Field(default=15, ge=3, le=120)
     dialync_sync_interval_seconds: int = Field(default=300, ge=30, le=3600)
     dialync_initial_backfill_days: int = Field(default=7, ge=1, le=90)
@@ -329,7 +336,7 @@ class Settings(BaseSettings):
         if not self.frontend_url.startswith("https://"):
             problems.append("FRONTEND_URL must be an https:// address in production.")
         if self.dialync_api_url and not self.dialync_api_url.startswith("https://"):
-            problems.append("DIALYNC_API_URL must be an https:// address in production (it carries API keys).")
+            problems.append("DIALYNC_API_URL must be an https:// address in production (it carries the API key).")
         if not self.refresh_cookie_secure:
             problems.append(
                 "REFRESH_COOKIE_SECURE must be true in production (the sign-in cookie needs HTTPS)."

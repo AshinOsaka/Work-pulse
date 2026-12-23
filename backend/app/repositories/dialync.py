@@ -7,7 +7,7 @@ from typing import Any
 
 from bson import ObjectId
 from pymongo import DESCENDING, IndexModel, UpdateOne
-from pymongo.errors import BulkWriteError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.models.dialync import (
     INBOUND_CALL_TYPE,
@@ -82,13 +82,25 @@ class DialyncConnectionRepository(TenantRepository[DialyncConnection]):
         ),
     )
 
-    async def enabled(self) -> list[DialyncConnection]:
-        """Explicit cross-tenant lookup for the background worker."""
-        return await self._find_many(
-            {"enabled": True},
-            sort=(("updated_at", 1),),
-            limit=1000,
+    async def for_company(self, company_id: ObjectId) -> DialyncConnection:
+        """The workspace's sync state, created on its first sync."""
+        found = await self.find_many(company_id, limit=1)
+        if found:
+            return found[0]
+        try:
+            return await self.create(company_id, DialyncConnection(company_id=company_id))
+        except DuplicateKeyError:  # created meanwhile by another process
+            found = await self.find_many(company_id, limit=1)
+            return found[0]
+
+    async def remove_stored_keys(self) -> int:
+        """Delete the API keys (sealed key and hint) that releases before environment-based configuration stored per
+        workspace. Cross-tenant on purpose, for the background worker. Returns how many records had one."""
+        result = await self._collection.update_many(
+            {"$or": [{"api_key_sealed": {"$exists": True}}, {"api_key_hint": {"$exists": True}}]},
+            {"$unset": {"api_key_sealed": "", "api_key_hint": "", "enabled": ""}},
         )
+        return result.modified_count
 
 
 class DialyncCallRepository(TenantRepository[DialyncCall]):

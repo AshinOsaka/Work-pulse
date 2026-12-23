@@ -15,6 +15,7 @@ import {
   MailX,
   MapPin,
   Pencil,
+  PhoneCall,
   Trash2,
   UserRound,
   UserX,
@@ -37,6 +38,8 @@ import {
 import { Skeleton } from '@/components/ui/misc'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmployeeActivityPanel } from '@/features/activity/components/employee-activity-panel'
+import { useDialyncEmployeeState } from '@/features/dialync/api'
+import { EmployeeCallsPanel } from '@/features/dialync/employee-calls-panel'
 import {
   useChangeEmployeeStatus,
   useCancelInvitation,
@@ -127,7 +130,7 @@ function OverviewTab({ employee }: { employee: EmployeeDetail }) {
   )
 }
 
-const TAB_ICONS = { overview: UserRound, attendance: Clock, activity: Activity, productivity: Gauge, 'time-claims': Handshake, tasks: ListChecks, screenshots: Camera, devices: Laptop, permissions: KeyRound }
+const TAB_ICONS = { overview: UserRound, attendance: Clock, activity: Activity, productivity: Gauge, calls: PhoneCall, 'time-claims': Handshake, tasks: ListChecks, screenshots: Camera, devices: Laptop, permissions: KeyRound }
 
 function ProfileActions({ employee }: { employee: EmployeeDetail }) {
   const { can } = usePermissions()
@@ -327,6 +330,11 @@ export default function EmployeeProfilePage() {
   const isSelf = useAuthStore((s) => Boolean(employee?.account) && s.user?.id === employee?.account?.user_id)
   const [searchParams, setSearchParams] = useSearchParams()
   useDocumentTitle(employee?.full_name ?? 'Employee')
+  // Calls are activity data: your own, or other people's with ACTIVITY_VIEW (the API enforces the same). The tab
+  // appears once the workspace's Dialync connection has synced, or when this employee is matched.
+  const canSeeCalls = isSelf || can('ACTIVITY_VIEW')
+  const dialync = useDialyncEmployeeState(employee?.id, canSeeCalls)
+  const usesDialync = dialync.data?.state === 'connected' || Boolean(dialync.data?.last_sync_at)
 
   const backLink = can('EMPLOYEE_VIEW') && (
     <Link to="/people/employees" className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground transition hover:text-foreground">
@@ -363,6 +371,7 @@ export default function EmployeeProfilePage() {
     ...((isSelf || can('ACTIVITY_VIEW')) && !isHidden('attendance') ? [{ value: 'attendance', label: 'Attendance' }] : []),
     ...((isSelf || can('ACTIVITY_VIEW')) && !isHidden('activity') ? [{ value: 'activity', label: 'Activity' }] : []),
     ...((isSelf || can('ACTIVITY_VIEW')) && !isHidden('productivity') ? [{ value: 'productivity', label: 'Productivity' }] : []),
+    ...(canSeeCalls && usesDialync ? [{ value: 'calls', label: 'Calls' }] : []),
     ...((isSelf || can('SCREENSHOT_VIEW') || can('POLICY_MANAGE')) && !isHidden('screenshots') ? [{ value: 'screenshots', label: 'Screenshots' }] : []),
     ...((isSelf || can('TIME_CLAIM_MANAGE')) && !isHidden('time-claims') ? [{ value: 'time-claims', label: 'Time claims' }] : []),
     { value: 'tasks', label: 'Tasks' },
@@ -431,6 +440,9 @@ export default function EmployeeProfilePage() {
         </TabsContent>
         <TabsContent value="productivity">
           <EmployeeProductivityView employeeId={employee.id} />
+        </TabsContent>
+        <TabsContent value="calls">
+          <EmployeeCallsPanel employeeId={employee.id} firstName={employee.full_name.split(' ')[0]} />
         </TabsContent>
         <TabsContent value="screenshots">
           <EmployeeScreenshotsPanel employeeId={employee.id} firstName={employee.full_name.split(' ')[0]} isSelf={isSelf} />

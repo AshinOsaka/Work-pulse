@@ -1,10 +1,12 @@
-"""Dialync call sync: agents match employees by employee_code (never guessed), each call is stored once per workspace,
-workspaces never see each other's calls, the API key is stored encrypted and never returned, and only admins manage
-the connection. Dialync itself is replaced by an in-memory fake of its /integrations API."""
+"""Dialync call sync: agents match employees by employee_code (never guessed), each call is stored once, and the calls go
+only to the one workspace the server's integration is configured for. The integration is configured in the environment
+only (DIALYNC_API_URL, DIALYNC_API_KEY, DIALYNC_COMPANY_ID): the key is never stored, returned or logged, and the
+status page is read-only and for admins. Dialync itself is replaced by an in-memory fake of its /integrations API."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,15 +14,15 @@ import httpx
 import pytest
 from bson import ObjectId
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from app.core.config import Settings
-from app.core.keys import decrypt_dialync_api_key, encrypt_dialync_api_key
 from app.models.dialync import DialyncConnection
+from app.repositories.company import CompanyRepository
 from app.repositories.dialync import DialyncCallRepository, DialyncConnectionRepository
 from app.repositories.organization import EmployeeRepository
-from app.services.dialync import service as dialync_service
 from app.services.dialync.client import DialyncAPIError, DialyncClient
+from app.services.dialync.config import configured_for, dialync_config
 from app.services.dialync.sync import DialyncSync, call_document, mask_number, match_agents
 from tests.conftest import register
 from tests.org_helpers import Workspace, auth
@@ -92,28 +94,47 @@ def _db(client: TestClient) -> Any:
     return client.app.state.mongo.db  # type: ignore[attr-defined]
 
 
-def _sync(client: TestClient, settings: Settings, fake: FakeDialync) -> DialyncSync:
+def _configured(settings: Settings, company_id: ObjectId | None, *, key: str = API_KEY) -> Settings:
+    """`settings` with the integration configured in the environment for `company_id` (None: no DIALYNC_COMPANY_ID)."""
+    return settings.model_copy(
+        update={
+            "dialync_api_url": API_URL,
+            "dialync_api_key": SecretStr(key),
+            "dialync_company_id": str(company_id) if company_id is not None else "",
+        }
+    )
+
+
+def configure(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, company_id: ObjectId | None, *, key: str = API_KEY
+) -> None:
+    """Configure the running server's integration (its environment) for `company_id`, for this test only."""
+    monkeypatch.setattr(settings, "dialync_api_url", API_URL)
+    monkeypatch.setattr(settings, "dialync_api_key", SecretStr(key))
+    monkeypatch.setattr(settings, "dialync_company_id", str(company_id) if company_id is not None else "")
+
+
+def _sync(
+    client: TestClient, settings: Settings, fake: FakeDialync, company_id: ObjectId | None, *, key: str = API_KEY
+) -> DialyncSync:
+    """A sync whose environment configures the integration for `company_id`."""
     db = _db(client)
     return DialyncSync(
         connection_repository=DialyncConnectionRepository(db),
         call_repository=DialyncCallRepository(db),
         employee_repository=EmployeeRepository(db),
-        settings=settings.model_copy(update={"dialync_api_url": API_URL}),
+        company_repository=CompanyRepository(db),
+        settings=_configured(settings, company_id, key=key),
         client_factory=fake.client,
     )
 
 
-def _connect(client: TestClient, settings: Settings, company_id: ObjectId) -> DialyncConnection:
-    connection = DialyncConnection(
-        company_id=company_id,
-        enabled=True,
-        api_key_sealed=encrypt_dialync_api_key(settings, company_id, API_KEY),
-        api_key_hint="...cdef",
+def _sync_state(client: TestClient, company_id: ObjectId) -> DialyncConnection:
+    """The workspace's sync state (created on first use, as the first sync does)."""
+    state: DialyncConnection = client.portal.call(  # type: ignore[union-attr]
+        DialyncConnectionRepository(_db(client)).for_company, company_id
     )
-    created: DialyncConnection = client.portal.call(  # type: ignore[union-attr]
-        DialyncConnectionRepository(_db(client)).create, company_id, connection
-    )
-    return created
+    return state
 
 
 def _reload(client: TestClient, connection: DialyncConnection) -> DialyncConnection:
@@ -174,16 +195,46 @@ def test_calls_are_stored_in_utc_with_the_number_masked() -> None:
     assert mask_number("12") is None
 
 
-def test_the_api_key_is_sealed_to_its_workspace() -> None:
-    settings = Settings(jwt_secret="x" * 48, _env_file=None)  # type: ignore[call-arg]
-    mine, other = ObjectId(), ObjectId()
-    sealed = encrypt_dialync_api_key(settings, mine, API_KEY)
-    assert API_KEY not in sealed
-    assert decrypt_dialync_api_key(settings, mine, sealed) == API_KEY
-    with pytest.raises(ValueError):
-        decrypt_dialync_api_key(settings, other, sealed)
-    with pytest.raises(ValueError):
-        decrypt_dialync_api_key(settings, mine, "not-base64!")
+def test_the_integration_needs_url_key_and_workspace_from_the_environment() -> None:
+    base = Settings(jwt_secret="x" * 48, _env_file=None)
+    company = ObjectId()
+    assert dialync_config(base) is None  # nothing set: off
+
+    full = _configured(base, company)
+    config = dialync_config(full)
+    assert config is not None
+    assert (config.api_url, config.api_key.get_secret_value(), config.company_id) == (API_URL, API_KEY, company)
+    assert configured_for(full, company) and not configured_for(full, ObjectId())
+
+    # Any one missing (or a company id that isn't one) leaves it off: never "every workspace".
+    for missing in (
+        {"dialync_api_url": ""},
+        {"dialync_api_key": None},
+        {"dialync_api_key": SecretStr("   ")},
+        {"dialync_company_id": ""},
+        {"dialync_company_id": "not-an-id"},
+    ):
+        partial = full.model_copy(update=missing)
+        assert dialync_config(partial) is None, missing
+        assert not configured_for(partial, company), missing
+
+    # Dialync trims its key, so a stray newline from the host's env editor still matches.
+    padded = dialync_config(full.model_copy(update={"dialync_api_key": SecretStr(f" {API_KEY}\n")}))
+    assert padded is not None and padded.api_key.get_secret_value() == API_KEY
+
+    # The key never shows in a repr (logs, tracebacks, error pages).
+    assert API_KEY not in repr(full) and API_KEY not in str(full.model_dump())
+    assert API_KEY not in repr(config)
+
+
+def test_the_key_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    company = ObjectId()
+    monkeypatch.setenv("DIALYNC_API_URL", API_URL)
+    monkeypatch.setenv("DIALYNC_API_KEY", API_KEY)
+    monkeypatch.setenv("DIALYNC_COMPANY_ID", str(company))
+    settings = Settings(jwt_secret="x" * 48, _env_file=None)
+    assert settings.dialync_api_key is not None and settings.dialync_api_key.get_secret_value() == API_KEY
+    assert configured_for(settings, company)
 
 
 def test_the_client_sends_its_key_to_dialyncs_integration_api() -> None:
@@ -240,6 +291,14 @@ def test_production_needs_an_https_dialync_url() -> None:
     assert Settings(jwt_secret="x" * 48, _env_file=None).dialync_api_url == ""  # type: ignore[call-arg]
 
 
+def test_a_partial_dialync_setup_never_stops_the_server() -> None:
+    # Only the address, or a malformed workspace id: the integration stays off, the server still starts.
+    for extra in ({"dialync_api_url": API_URL}, {"dialync_api_url": API_URL, "dialync_company_id": "typo"}):
+        partial = Settings(**(SAFE_PRODUCTION | extra), _env_file=None)
+        assert partial.configuration_problems() == []
+        assert dialync_config(partial) is None
+
+
 # --- Sync against the database ---------------------------------------------------------------------------------------
 
 
@@ -252,8 +311,8 @@ def test_sync_stores_each_call_once_and_matches_agents(
         agents=[_agent("a1", "AG-001"), _agent("a2", "AG-404")],
         calls=[_call(f"c{i}", "a1") for i in range(250)] + [_call("x1", "a2")],  # two pages
     )
-    sync = _sync(client, settings, fake)
-    connection = _connect(client, settings, company_id)
+    sync = _sync(client, settings, fake, company_id)
+    connection = _sync_state(client, company_id)
 
     assert client.portal.call(sync.sync_company, connection) is True  # type: ignore[union-attr]
     stored = _stored(sync_db, company_id)
@@ -282,8 +341,8 @@ def test_late_matches_are_attached_and_matches_never_move(
 ) -> None:
     company_id = _company_id(ws)
     fake = FakeDialync(agents=[_agent("a1", "AG-777")], calls=[_call("c1", "a1")])
-    sync = _sync(client, settings, fake)
-    connection = _connect(client, settings, company_id)
+    sync = _sync(client, settings, fake, company_id)
+    connection = _sync_state(client, company_id)
     client.portal.call(sync.sync_company, connection)  # type: ignore[union-attr]
     assert _stored(sync_db, company_id)["c1"]["employee_id"] is None
 
@@ -301,7 +360,7 @@ def test_late_matches_are_attached_and_matches_never_move(
     assert stored["c2"]["employee_id"] == ObjectId(bob["id"])
 
 
-def test_workspaces_never_see_each_others_calls(
+def test_the_calls_go_only_to_the_configured_workspace(
     client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
 ) -> None:
     other = register(client, company_name="Other Calls Co")
@@ -311,18 +370,86 @@ def test_workspaces_never_see_each_others_calls(
         "/api/employees", params={"search": other["user"]["email"]}, headers=auth(other_token)  # type: ignore[index]
     ).json()["items"][0]["id"]
     mine = _company_id(ws)
+    # A sync-state record left from the per-workspace keys of earlier releases: it must not make that workspace sync.
+    sync_db["dialync_connections"].insert_one(
+        {"_id": ObjectId(), "company_id": other_company, "enabled": True, "matched_agents": [], "unmatched_agents": []}
+    )
 
-    # Both admins have the code ADMIN-001 and Dialync reuses the same call id: each workspace keeps its own.
+    # Both admins have the code ADMIN-001: the server's one key still feeds only the configured workspace.
     fake = FakeDialync(agents=[_agent("a1", "ADMIN-001")], calls=[_call("same-id", "a1")])
-    sync = _sync(client, settings, fake)
-    for company in (mine, other_company):
-        client.portal.call(sync.sync_company, _connect(client, settings, company))  # type: ignore[union-attr]
-
+    sync = _sync(client, settings, fake, mine)
+    assert client.portal.call(sync.sync_all) is True  # type: ignore[union-attr]
     ours = sync_db["dialync_calls"].find_one({"company_id": mine, "dialync_call_id": "same-id"})
-    theirs = sync_db["dialync_calls"].find_one({"company_id": other_company, "dialync_call_id": "same-id"})
-    assert ours["_id"] != theirs["_id"]
     assert ours["employee_id"] == ObjectId(ws.admin.employee_id)
+    assert sync_db["dialync_calls"].count_documents({"company_id": other_company}) == 0
+
+    # Even asked directly, a sync refuses any workspace but the configured one, and fetches nothing for it.
+    fetched = len(fake.requests)
+    assert client.portal.call(sync.sync_company, _sync_state(client, other_company)) is False  # type: ignore[union-attr]
+    assert len(fake.requests) == fetched
+    assert sync_db["dialync_calls"].count_documents({"company_id": other_company}) == 0
+
+    # Configured for the other workspace instead, it gets its own copy (Dialync's call ids are per workspace here).
+    moved = _sync(client, settings, fake, other_company)
+    assert client.portal.call(moved.sync_all) is True  # type: ignore[union-attr]
+    theirs = sync_db["dialync_calls"].find_one({"company_id": other_company, "dialync_call_id": "same-id"})
+    assert theirs["_id"] != ours["_id"]
     assert theirs["employee_id"] == ObjectId(other_admin)
+
+
+def test_sync_all_needs_the_whole_configuration_and_a_real_workspace(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+) -> None:
+    fake = FakeDialync(agents=[_agent("a1", "ADMIN-001")], calls=[_call("c1", "a1")])
+    unconfigured = DialyncSync(
+        connection_repository=DialyncConnectionRepository(_db(client)),
+        call_repository=DialyncCallRepository(_db(client)),
+        employee_repository=EmployeeRepository(_db(client)),
+        company_repository=CompanyRepository(_db(client)),
+        settings=settings,  # the test server has no Dialync configuration
+        client_factory=fake.client,
+    )
+    assert client.portal.call(unconfigured.sync_all) is False  # type: ignore[union-attr]
+    assert client.portal.call(_sync(client, settings, fake, None).sync_all) is False  # type: ignore[union-attr]
+    nowhere = ObjectId()  # DIALYNC_COMPANY_ID naming no workspace: nothing is created for it
+    assert client.portal.call(_sync(client, settings, fake, nowhere).sync_all) is False  # type: ignore[union-attr]
+    assert sync_db["dialync_connections"].count_documents({"company_id": nowhere}) == 0
+    assert fake.requests == []
+
+    # Configured: the first run creates the workspace's sync state.
+    company_id = _company_id(ws)
+    assert client.portal.call(_sync(client, settings, fake, company_id).sync_all) is True  # type: ignore[union-attr]
+    saved = sync_db["dialync_connections"].find_one({"company_id": company_id})
+    assert saved["last_sync_at"] is not None and saved["last_error"] is None
+
+
+def test_keys_stored_by_earlier_releases_are_removed(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+) -> None:
+    company_id = _company_id(ws)
+    elsewhere = ObjectId()
+    for company in (company_id, elsewhere):
+        sync_db["dialync_connections"].delete_many({"company_id": company})
+        sync_db["dialync_connections"].insert_one(
+            {
+                "_id": ObjectId(),
+                "company_id": company,
+                "enabled": True,
+                "api_key_sealed": "c2VhbGVkLWtleS1ieXRlcw==",
+                "api_key_hint": "...cdef",
+                "last_sync_at": datetime(2026, 12, 9, 13, 5, tzinfo=UTC),
+                "matched_agents": [],
+                "unmatched_agents": [],
+            }
+        )
+
+    # Removed on the worker's first run, configured or not, in every workspace; the sync history stays.
+    fake = FakeDialync(agents=[], calls=[])
+    assert client.portal.call(_sync(client, settings, fake, None).sync_all) is False  # type: ignore[union-attr]
+    for company in (company_id, elsewhere):
+        saved = sync_db["dialync_connections"].find_one({"company_id": company})
+        assert {"api_key_sealed", "api_key_hint", "enabled"}.isdisjoint(saved), company
+        assert saved["last_sync_at"] is not None
 
 
 def test_sync_failures_are_recorded_as_short_codes(
@@ -330,8 +457,8 @@ def test_sync_failures_are_recorded_as_short_codes(
 ) -> None:
     company_id = _company_id(ws)
     fake = FakeDialync(agents=[], calls=[])
-    sync = _sync(client, settings, fake)
-    connection = _connect(client, settings, company_id)
+    sync = _sync(client, settings, fake, company_id)
+    connection = _sync_state(client, company_id)
 
     def last_error() -> str | None:
         return sync_db["dialync_connections"].find_one({"_id": connection.id})["last_error"]  # type: ignore[no-any-return]
@@ -350,12 +477,32 @@ def test_sync_failures_are_recorded_as_short_codes(
     assert last_error() == "invalid_response"
     fake.not_json = False
 
-    # A key sealed for another workspace is unusable here.
-    repository = DialyncConnectionRepository(_db(client))
-    copied = encrypt_dialync_api_key(settings, ObjectId(), API_KEY)
-    client.portal.call(repository.set_fields, company_id, connection.id, {"api_key_sealed": copied})  # type: ignore[union-attr]
-    assert client.portal.call(sync.sync_company, _reload(client, connection)) is False  # type: ignore[union-attr]
-    assert last_error() == "key_unreadable"
+    # DIALYNC_API_KEY doesn't match Dialync's WORKPULSE_INTEGRATION_API_KEY.
+    mismatched = _sync(client, settings, fake, company_id, key="dk_live_not-the-right-key")
+    assert client.portal.call(mismatched.sync_company, _reload(client, connection)) is False  # type: ignore[union-attr]
+    assert last_error() == "unauthorized"
+
+    # A success clears the error.
+    assert client.portal.call(sync.sync_company, _reload(client, connection)) is True  # type: ignore[union-attr]
+    assert last_error() is None
+
+
+def test_an_unexpected_failure_is_recorded_without_the_key(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    company_id = _company_id(ws)
+    fake = FakeDialync(agents=[], calls=[])
+    sync = _sync(client, settings, fake, company_id)
+
+    def broken(base_url: str, api_key: str, timeout: float) -> DialyncClient:
+        raise RuntimeError(f"unexpected failure talking to {base_url}")
+
+    sync._client_factory = broken
+    with caplog.at_level(logging.DEBUG):
+        assert client.portal.call(sync.sync_all) is False  # type: ignore[union-attr]
+    assert sync_db["dialync_connections"].find_one({"company_id": company_id})["last_error"] == "internal_error"
+    assert "Dialync sync failed" in caplog.text
+    assert API_KEY not in caplog.text
 
 
 def test_deleting_an_employee_deletes_their_calls(
@@ -364,7 +511,7 @@ def test_deleting_an_employee_deletes_their_calls(
     company_id = _company_id(ws)
     ann = ws.employee("Ann Agent", employee_code="AG-DEL")
     fake = FakeDialync(agents=[_agent("a1", "AG-DEL")], calls=[_call("c1", "a1")])
-    client.portal.call(_sync(client, settings, fake).sync_company, _connect(client, settings, company_id))  # type: ignore[union-attr]
+    client.portal.call(_sync(client, settings, fake, company_id).sync_company, _sync_state(client, company_id))  # type: ignore[union-attr]
     assert sync_db["dialync_calls"].count_documents({"company_id": company_id, "employee_id": ObjectId(ann["id"])}) == 1
 
     assert ws.post(f"/employees/{ann['id']}/status", {"status": "terminated"}).status_code == 200
@@ -372,77 +519,69 @@ def test_deleting_an_employee_deletes_their_calls(
     assert sync_db["dialync_calls"].count_documents({"company_id": company_id}) == 0
 
 
-# --- Connection API --------------------------------------------------------------------------------------------------
+# --- Status API (read-only) -----------------------------------------------------------------------------------------
 
 
-def _serve_dialync(fake: FakeDialync, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the server a Dialync address, answered by `fake`."""
-    monkeypatch.setattr(settings, "dialync_api_url", API_URL)
-    monkeypatch.setattr(
-        dialync_service,
-        "DialyncClient",
-        lambda **kwargs: DialyncClient(**kwargs, transport=httpx.MockTransport(fake.handle)),
-    )
-
-
-def _error(response: httpx.Response) -> tuple[int, str]:
-    assert API_KEY not in response.text
-    return response.status_code, response.json()["error"]["code"]
-
-
-def test_only_admins_manage_the_connection_and_the_key_is_never_returned(
-    ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_status_is_read_only_and_for_admins(ws: Workspace) -> None:
     member = ws.member("Eve Employee")
     assert ws.get("/integrations/dialync", token=member.token).status_code == 403
+    # The key can no longer be entered or removed through the app.
+    assert ws.put("/integrations/dialync", {"api_key": API_KEY}).status_code == 405
+    assert ws.delete("/integrations/dialync").status_code == 405
+    assert ws.put("/integrations/dialync", {"api_key": API_KEY}, token=member.token).status_code == 405
+
     status = ws.get("/integrations/dialync").json()
-    assert (status["available"], status["connected"]) == (False, False)  # no DIALYNC_API_URL here
-    assert _error(ws.put("/integrations/dialync", {"api_key": API_KEY})) == (400, "dialync_not_configured")
-
-    fake = FakeDialync(agents=[], calls=[])
-    _serve_dialync(fake, settings, monkeypatch)
-    status = ws.get("/integrations/dialync").json()
-    assert (status["available"], status["connected"]) == (True, False)
-    assert _error(ws.put("/integrations/dialync", {"api_key": "   "})) == (400, "dialync_key_required")
-    assert _error(ws.put("/integrations/dialync", {"api_key": "wrong-key-000000"})) == (400, "dialync_key_rejected")
-    assert sync_db["dialync_connections"].count_documents({"company_id": _company_id(ws)}) == 0
-    assert ws.put("/integrations/dialync", {"api_key": API_KEY}, token=member.token).status_code == 403
-
-    response = ws.put("/integrations/dialync", {"api_key": f"  {API_KEY} "})
-    assert response.status_code == 200, response.text
-    assert response.json()["connected"] is True and response.json()["api_key_hint"] == "...cdef"
-    assert API_KEY not in response.text
-    stored = sync_db["dialync_connections"].find_one({"company_id": _company_id(ws)})
-    assert API_KEY not in str(stored)
-    assert API_KEY not in ws.get("/integrations/dialync").text
-
-    assert ws.delete("/integrations/dialync").json()["connected"] is False
-    assert sync_db["dialync_connections"].count_documents({"company_id": _company_id(ws)}) == 0
+    assert status == {
+        "configured": False,  # the test server has no Dialync configuration
+        "connected": False,
+        "last_sync_at": None,
+        "last_error": None,
+        "workspace_id": str(_company_id(ws)),
+    }
 
 
-def test_connecting_says_why_dialync_could_not_be_used(
-    ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
+def test_the_status_follows_the_environment_and_the_last_sync(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    company_id = _company_id(ws)
+    other = register(client, company_name="Unconfigured Co")
+    other_token = str(other["access_token"])
+
+    def status(token: str | None = None) -> dict[str, Any]:
+        response = ws.get("/integrations/dialync", token=token)
+        assert response.status_code == 200, response.text
+        assert API_KEY not in response.text and f"...{API_KEY[-4:]}" not in response.text
+        body: dict[str, Any] = response.json()
+        return body
+
+    configure(settings, monkeypatch, company_id)
+    # Configured, not synced yet.
+    assert (status()["configured"], status()["connected"], status()["last_sync_at"]) == (True, False, None)
+
+    # Another workspace on the same server isn't configured, and learns nothing about the one that is.
+    theirs = status(other_token)
+    assert (theirs["configured"], theirs["connected"], theirs["last_error"]) == (False, False, None)
+    assert theirs["workspace_id"] != str(company_id)
+
     fake = FakeDialync(agents=[], calls=[])
-    _serve_dialync(fake, settings, monkeypatch)
+    sync = _sync(client, settings, fake, company_id)
+    assert client.portal.call(sync.sync_all) is True  # type: ignore[union-attr]
+    synced = status()
+    assert (synced["configured"], synced["connected"], synced["last_error"]) == (True, True, None)
+    assert synced["last_sync_at"] is not None
 
-    def connect() -> tuple[int, str]:
-        return _error(ws.put("/integrations/dialync", {"api_key": API_KEY}))
+    # A failed sync (e.g. a rotated key on one side only): disconnected, with the reason and the last good sync.
+    fake.fail_with = 401
+    assert client.portal.call(sync.sync_all) is False  # type: ignore[union-attr]
+    failed = status()
+    assert (failed["configured"], failed["connected"], failed["last_error"]) == (True, False, "unauthorized")
+    assert failed["last_sync_at"] == synced["last_sync_at"]
 
-    fake.fail_with = 503  # Dialync down, or no integration key set on Dialync
-    assert connect() == (502, "dialync_unavailable")
-    fake.fail_with = 404  # DIALYNC_API_URL with a path, or another service
-    assert connect() == (502, "dialync_not_found")
-    fake.fail_with = 429
-    assert connect() == (502, "dialync_rate_limited")
-    fake.fail_with, fake.not_json = None, True
-    assert connect() == (502, "dialync_invalid_response")
-    fake.not_json, fake.unreachable = False, True
-    assert connect() == (502, "dialync_unavailable")
-    assert sync_db["dialync_connections"].count_documents({"company_id": _company_id(ws)}) == 0
+    # Configured for another workspace: this one is no longer configured, and an old error no longer shown.
+    configure(settings, monkeypatch, ObjectId())
+    moved = status()
+    assert (moved["configured"], moved["connected"], moved["last_error"]) == (False, False, None)
 
-    fake.unreachable = False
-    connected = ws.put("/integrations/dialync", {"api_key": API_KEY})
-    assert connected.status_code == 200, connected.text
-    body = connected.json()
-    assert (body["available"], body["connected"], body["enabled"], body["last_error"]) == (True, True, True, None)
+    # Nothing about the key is ever stored.
+    stored = sync_db["dialync_connections"].find_one({"company_id": company_id})
+    assert API_KEY not in str(stored) and "api_key_sealed" not in stored and "api_key_hint" not in stored

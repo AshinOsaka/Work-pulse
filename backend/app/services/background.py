@@ -20,6 +20,7 @@ from app.core.broker import Broker
 from app.core.config import Settings
 from app.core.object_storage import ObjectStorage
 from app.core.signed_urls import UrlSigner
+from app.repositories.company import CompanyRepository
 from app.repositories.dialync import DialyncCallRepository, DialyncConnectionRepository
 from app.repositories.organization import EmployeeRepository
 from app.services.auto_reports.job import AutoReportJob
@@ -87,6 +88,7 @@ class BackgroundJobs:
             connection_repository=DialyncConnectionRepository(db),
             call_repository=DialyncCallRepository(db),
             employee_repository=EmployeeRepository(db),
+            company_repository=CompanyRepository(db),
             settings=settings,
         )
 
