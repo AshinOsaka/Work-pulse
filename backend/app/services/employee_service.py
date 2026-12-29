@@ -50,6 +50,7 @@ from app.schemas.organization import (
 from app.services.access_scope import AccessScopeService, EmployeeScope
 from app.services.audit_service import AuditService
 from app.services.context import RequestMeta
+from app.services.dialync.config import configured_for
 from app.services.email_service import EmailDeliveryError, EmailService
 from app.services.helpers import (
     date_to_datetime,
@@ -800,8 +801,29 @@ class EmployeeService:
             # Their own code, re-sent (e.g. a whole form saved): kept exactly as stored, even if it predates
             # upper-casing.
             return False
+        if employee.employee_code and await self._is_linked_to_dialync(company_id, employee):
+            raise ConflictError(
+                "This employee is linked to Dialync. Their code can't be changed.",
+                code="employee_code_linked_to_dialync",
+                details={"field": "employee_code"},
+            )
         await self._ensure_code_available(company_id, code, exclude_id=employee.id)
         return True
+
+    async def _is_linked_to_dialync(self, company_id: ObjectId, employee: Employee) -> bool:
+        """The same test as the "connected" state on the employee's profile: Dialync is set up for this workspace and
+        its last sync matched an agent to this employee by the code they have now."""
+        if not configured_for(self._settings, company_id):
+            return False
+        current = (employee.employee_code or "").strip().upper()
+        found = await self._db["dialync_connections"].find_one(
+            {
+                "company_id": company_id,
+                "matched_agents": {"$elemMatch": {"employee_id": employee.id, "employee_code": current}},
+            },
+            projection={"_id": 1},
+        )
+        return found is not None
 
     @staticmethod
     def _duplicate_error(exc: DuplicateKeyError) -> ConflictError:
