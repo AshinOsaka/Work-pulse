@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -23,7 +23,15 @@ from app.repositories.dialync import DialyncCallRepository, DialyncConnectionRep
 from app.repositories.organization import EmployeeRepository
 from app.services.dialync.client import DialyncAPIError, DialyncClient
 from app.services.dialync.config import configured_for, dialync_config
-from app.services.dialync.sync import DialyncSync, call_document, mask_number, match_agents
+from app.services.dialync.sync import (
+    DIALYNC_TZ,
+    AgentMatch,
+    DialyncSync,
+    call_document,
+    mask_number,
+    match_agents,
+    newly_matched,
+)
 from tests.conftest import register
 from tests.org_helpers import Workspace, auth
 from tests.test_deployment import SAFE_PRODUCTION
@@ -65,6 +73,7 @@ class FakeDialync:
         self.fail_with: int | None = None
         self.not_json = False  # answers like a web page: DIALYNC_API_URL isn't Dialync's API
         self.unreachable = False
+        self.filter_calls = False  # honour date_from / date_to / agent_ids, as Dialync does
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -80,10 +89,19 @@ class FakeDialync:
             return httpx.Response(200, json=self.agents)
         if request.url.path == "/integrations/calls":
             page, size = int(request.url.params["page"]), int(request.url.params["page_size"])
-            items = self.calls[(page - 1) * size : page * size]
-            return httpx.Response(
-                200, json={"items": items, "total": len(self.calls), "page": page, "page_size": size}
-            )
+            calls = self.calls
+            if self.filter_calls:
+                params = request.url.params
+                ids = params["agent_ids"].split(",") if "agent_ids" in params else None
+                first, last = date.fromisoformat(params["date_from"]), date.fromisoformat(params["date_to"])
+                calls = [
+                    c
+                    for c in calls
+                    if (ids is None or c["agent"]["id"] in ids)
+                    and first <= datetime.fromisoformat(c["started_at"]).astimezone(DIALYNC_TZ).date() <= last
+                ]
+            items = calls[(page - 1) * size : page * size]
+            return httpx.Response(200, json={"items": items, "total": len(calls), "page": page, "page_size": size})
         return httpx.Response(404)
 
     def client(self, base_url: str, api_key: str, timeout: float) -> DialyncClient:
@@ -637,3 +655,82 @@ def test_an_employee_without_a_code_can_be_given_one(
     given = ws.patch(f"/employees/{cy['id']}", {"employee_code": "lk-021"})
     assert given.status_code == 200, given.text
     assert given.json()["employee_code"] == "LK-021"
+
+
+# --- Older calls for an agent matched for the first time -------------------------------------------------------------
+
+
+def _days_ago(days: int) -> str:
+    """A call time (10:30 India time) this many days ago, as Dialync sends it."""
+    day = datetime.now(DIALYNC_TZ).date() - timedelta(days=days)
+    return datetime(day.year, day.month, day.day, 10, 30, tzinfo=DIALYNC_TZ).isoformat()
+
+
+def _backfill_requests(fake: FakeDialync) -> int:
+    """How many call requests asked for particular agents (only the older-calls fetch does)."""
+    return len([r for r in fake.requests if "agent_ids" in r.url.params])
+
+
+def _agent_matched_late(client: TestClient, ws: Workspace, settings: Settings) -> Any:
+    """One sync while nobody matches the agent (it sets the sync time), then the employee gets the code and the agent's
+    calls from today, 5 days ago (before the usual 2-day window) and 20 days ago (before the 7-day limit) exist."""
+    company_id = _company_id(ws)
+    fake = FakeDialync(agents=[_agent("a1", "LATE-001")], calls=[])
+    fake.filter_calls = True
+    sync = _sync(client, settings, fake, company_id)
+    connection = _sync_state(client, company_id)
+    assert client.portal.call(sync.sync_company, connection) is True  # type: ignore[union-attr]
+
+    ann = ws.employee("Ann Late", employee_code="LATE-001")
+    fake.calls += [_call(name, "a1", started_at=_days_ago(days)) for name, days in (("new", 0), ("old", 5), ("ancient", 20))]
+    return company_id, fake, sync, connection, ann
+
+
+def test_newly_matched_agents_are_those_the_last_sync_did_not_match() -> None:
+    ann, bob = ObjectId(), ObjectId()
+    match = AgentMatch(employee_ids={"a1": ann, "a2": bob})
+    assert newly_matched([], match) == ["a1", "a2"]
+    assert newly_matched([{"agent_id": "a1", "employee_id": ann, "employee_code": "AG-001"}], match) == ["a2"]
+    assert newly_matched([{"agent_id": "a1"}, {"agent_id": "a2"}], match) == []
+
+
+def test_a_newly_matched_agent_gets_calls_older_than_the_usual_window(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+) -> None:
+    company_id, fake, sync, connection, ann = _agent_matched_late(client, ws, settings)
+    assert client.portal.call(sync.sync_company, _reload(client, connection)) is True  # type: ignore[union-attr]
+
+    stored = _stored(sync_db, company_id)
+    assert set(stored) == {"new", "old"}  # 5 days ago is fetched only for the new match; 20 days is past the limit
+    assert {call["employee_id"] for call in stored.values()} == {ObjectId(ann["id"])}
+    assert _backfill_requests(fake) == 1
+
+
+def test_an_already_matched_agent_does_not_get_older_calls(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+) -> None:
+    company_id = _company_id(ws)
+    ws.employee("Ann Early", employee_code="EARLY-001")
+    fake = FakeDialync(agents=[_agent("a1", "EARLY-001")], calls=[])
+    fake.filter_calls = True
+    sync = _sync(client, settings, fake, company_id)
+    connection = _sync_state(client, company_id)
+    assert client.portal.call(sync.sync_company, connection) is True  # type: ignore[union-attr]  # matches a1
+
+    fake.calls += [_call("new", "a1", started_at=_days_ago(0)), _call("old", "a1", started_at=_days_ago(5))]
+    assert client.portal.call(sync.sync_company, _reload(client, connection)) is True  # type: ignore[union-attr]
+
+    assert set(_stored(sync_db, company_id)) == {"new"}  # only the usual window
+    assert _backfill_requests(fake) == 0
+
+
+def test_older_calls_are_stored_once_however_often_the_sync_runs(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any
+) -> None:
+    company_id, fake, sync, connection, _ann = _agent_matched_late(client, ws, settings)
+    for _ in range(3):
+        assert client.portal.call(sync.sync_company, _reload(client, connection)) is True  # type: ignore[union-attr]
+
+    assert sync_db["dialync_calls"].count_documents({"company_id": company_id}) == 2
+    assert set(_stored(sync_db, company_id)) == {"new", "old"}
+    assert _backfill_requests(fake) == 1  # fetched when the agent matched, not again
