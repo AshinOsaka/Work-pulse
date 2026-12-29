@@ -10,6 +10,9 @@ days is harmless: calls are unique per (company_id, dialync_call_id), so a re-sy
 Matching never guesses: an agent whose code is missing, malformed, unknown or shared by several employees (legacy
 codes differing only by case) stays unmatched and is listed on the connection for an admin to fix. Its calls are
 still stored, and attached to the employee once the agent matches.
+
+An agent matched for the first time (not matched by the last complete sync) also gets its older calls, back to
+DIALYNC_INITIAL_BACKFILL_DAYS ago, so a code added late doesn't lose the calls from before the usual window.
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ PAGE_SIZE = 200
 #: Safety stop for one workspace in one run (200,000 calls); if reached, the run doesn't count as complete.
 MAX_PAGES = 1000
 MAX_UNMATCHED = 200
+#: Most agent ids Dialync accepts in one call filter.
+MAX_AGENT_IDS = 200
 
 _CODE = re.compile(EMPLOYEE_CODE_PATTERN)
 _NON_DIGITS = re.compile(r"\D")
@@ -104,6 +109,12 @@ def match_agents(agents: Iterable[Mapping[str, Any]], ids_by_code: Mapping[str, 
                 }
             )
     return match
+
+
+def newly_matched(previous: Iterable[Mapping[str, Any]], match: AgentMatch) -> list[str]:
+    """Dialync agent ids that match an employee now but did not at the last complete sync (`previous`)."""
+    known = {str(agent.get("agent_id")) for agent in previous}
+    return [agent_id for agent_id in match.employee_ids if agent_id not in known]
 
 
 def _to_utc(value: object) -> datetime | None:
@@ -229,16 +240,34 @@ class DialyncSync:
                 await self._calls.attach_agent(company_id, agent_id, employee_id)
 
             date_from, date_to = self.window(connection, started)
-            complete = False
-            for page in range(1, MAX_PAGES + 1):
-                result = await client.list_calls(
-                    date_from.isoformat(), date_to.isoformat(), page=page, page_size=PAGE_SIZE
-                )
-                items = result["items"]
-                documents = [doc for doc in (call_document(item, match) for item in items) if doc is not None]
-                await self._calls.upsert_many(company_id, documents)
-                if not items or page * PAGE_SIZE >= int(result.get("total") or 0):
-                    complete = True
+            # The usual window for every agent, then the days before it for agents matched for the first time.
+            fetches: list[tuple[date, date, list[str] | None]] = [(date_from, date_to, None)]
+            fresh = newly_matched(connection.matched_agents, match)
+            older_from = date_to - timedelta(days=self._settings.dialync_initial_backfill_days)
+            if fresh and older_from < date_from:
+                logger.info("Fetching older Dialync calls for %d newly matched agent(s)", len(fresh))
+                for start in range(0, len(fresh), MAX_AGENT_IDS):
+                    fetches.append((older_from, date_from - timedelta(days=1), fresh[start : start + MAX_AGENT_IDS]))
+
+            complete = True
+            for fetch_from, fetch_to, agent_ids in fetches:
+                done = False
+                for page in range(1, MAX_PAGES + 1):
+                    result = await client.list_calls(
+                        fetch_from.isoformat(),
+                        fetch_to.isoformat(),
+                        page=page,
+                        page_size=PAGE_SIZE,
+                        agent_ids=agent_ids,
+                    )
+                    items = result["items"]
+                    documents = [doc for doc in (call_document(item, match) for item in items) if doc is not None]
+                    await self._calls.upsert_many(company_id, documents)
+                    if not items or page * PAGE_SIZE >= int(result.get("total") or 0):
+                        done = True
+                        break
+                if not done:
+                    complete = False
                     break
         except DialyncAPIError as exc:
             await self._record_error(connection, exc.code)

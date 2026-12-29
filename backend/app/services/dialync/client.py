@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -82,16 +83,17 @@ class DialyncClient:
         date_to: str,
         page: int = 1,
         page_size: int = 200,
+        agent_ids: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        result = await self._get(
-            "/integrations/calls",
-            params={
-                "date_from": date_from,
-                "date_to": date_to,
-                "page": page,
-                "page_size": page_size,
-            },
-        )
+        params: dict[str, Any] = {
+            "date_from": date_from,
+            "date_to": date_to,
+            "page": page,
+            "page_size": page_size,
+        }
+        if agent_ids:  # only these agents' calls (at most 200 ids per request)
+            params["agent_ids"] = ",".join(agent_ids)
+        result = await self._get("/integrations/calls", params=params)
 
         if not isinstance(result, dict) or not isinstance(result.get("items"), list):
             raise DialyncAPIError("Invalid calls response from Dialync.", code=INVALID_RESPONSE)
