@@ -585,3 +585,55 @@ def test_the_status_follows_the_environment_and_the_last_sync(
     # Nothing about the key is ever stored.
     stored = sync_db["dialync_connections"].find_one({"company_id": company_id})
     assert API_KEY not in str(stored) and "api_key_sealed" not in stored and "api_key_hint" not in stored
+
+
+# --- The employee code is locked while the employee is linked to a Dialync agent -------------------------------------
+
+
+def _synced(client: TestClient, ws: Workspace, settings: Settings, monkeypatch: pytest.MonkeyPatch, agents: Any) -> None:
+    """Configure the integration for the workspace and run one sync against a fake Dialync."""
+    company_id = _company_id(ws)
+    configure(settings, monkeypatch, company_id)
+    sync = _sync(client, settings, FakeDialync(agents=agents, calls=[]), company_id)
+    assert client.portal.call(sync.sync_company, _sync_state(client, company_id)) is True  # type: ignore[union-attr]
+
+
+def test_a_linked_employees_code_cannot_be_changed(
+    client: TestClient, ws: Workspace, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ann = ws.employee("Ann Linked", employee_code="LK-001")
+    _synced(client, ws, settings, monkeypatch, [_agent("a1", "LK-001")])
+
+    refused = ws.patch(f"/employees/{ann['id']}", {"employee_code": "LK-002"})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == "employee_code_linked_to_dialync"
+    assert refused.json()["error"]["message"] == "This employee is linked to Dialync. Their code can't be changed."
+    assert ws.get(f"/employees/{ann['id']}").json()["employee_code"] == "LK-001"
+
+    # Saving the same code again (a whole form) still works.
+    same = ws.patch(f"/employees/{ann['id']}", {"employee_code": "lk-001", "job_title": "Caller"})
+    assert same.status_code == 200, same.text
+    assert same.json()["job_title"] == "Caller"
+
+
+def test_an_employee_who_is_not_linked_can_still_change_their_code(
+    client: TestClient, ws: Workspace, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bob = ws.employee("Bob Unlinked", employee_code="LK-010")
+    _synced(client, ws, settings, monkeypatch, [_agent("a1", "SOMEONE-ELSE")])  # no agent has Bob's code
+
+    changed = ws.patch(f"/employees/{bob['id']}", {"employee_code": "LK-011"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["employee_code"] == "LK-011"
+
+
+def test_an_employee_without_a_code_can_be_given_one(
+    client: TestClient, ws: Workspace, settings: Settings, sync_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cy = ws.employee("Cy Older", employee_code="LK-020")
+    sync_db["employees"].update_one({"_id": ObjectId(cy["id"])}, {"$set": {"employee_code": None}})  # an older record
+    _synced(client, ws, settings, monkeypatch, [_agent("a1", "LK-021")])
+
+    given = ws.patch(f"/employees/{cy['id']}", {"employee_code": "lk-021"})
+    assert given.status_code == 200, given.text
+    assert given.json()["employee_code"] == "LK-021"
